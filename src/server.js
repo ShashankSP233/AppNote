@@ -68,7 +68,9 @@ app.get('/api/health', async (req, res) => {
     version: '0.2.0',
     database: db,
     extraction_mode: process.env.EXTRACTION_MODE || 'off',
-    extraction_engine: 'local-python-rules',
+    extraction_engine: String(process.env.EXTRACTION_MODE || 'off').toLowerCase() === 'ai'
+      ? 'local docAI service'
+      : 'local-python-rules',
   });
 });
 
