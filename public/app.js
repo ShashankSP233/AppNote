@@ -1210,12 +1210,18 @@ WIRE.quotations = (note) => {
   const q = note.quotations.find((item) => item.id === state.reviewQuotationId);
   if (!q) return;
 
+  const saveQuoteHeader = async () => {
+    const formElement = el('quote-form');
+    if (!formElement) return;
+    const form = Object.fromEntries(new FormData(formElement));
+    const result = await api.patch(`/quotations/${q.id}`, form);
+    for (const warning of result.warnings || []) toast(warning, 'bad');
+  };
+
   el('quote-form')?.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const form = Object.fromEntries(new FormData(event.target));
     try {
-      const result = await api.patch(`/quotations/${q.id}`, form);
-      for (const warning of result.warnings || []) toast(warning, 'bad');
+      await saveQuoteHeader();
       toast('Header saved.', 'good');
       await reload();
     } catch (error) { showError(error); }
@@ -1314,6 +1320,9 @@ WIRE.quotations = (note) => {
 
   el('confirm-quote')?.addEventListener('click', async () => {
     try {
+      // The confirm button is outside the header form; persist its current
+      // values too, otherwise corrected totals are silently lost on confirm.
+      await saveQuoteHeader();
       await api.put(`/quotations/${q.id}/items`, { items: collectLines() });
       await api.post(`/quotations/${q.id}/confirm`, {});
       toast('Confirmed. These figures now count.', 'good');

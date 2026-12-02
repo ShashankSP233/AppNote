@@ -21,6 +21,8 @@ export const CRITERION_CATEGORIES = [
   { value: 'other', label: 'Other' },
 ];
 
+const moneyMatches = (a, b) => Math.abs(a - b) <= 1;
+
 /**
  * Landed cost = items − discount + freight + other charges, then GST.
  * Optional and not-quoted lines are excluded from the comparable value, so
@@ -40,27 +42,40 @@ export function quotationCost(quotation, { interState = false, includeOptional =
   let optionalTotal = 0;
   let notQuoted = 0;
   let gstRateAssumed = false;
+  let lineAmountsIncludeGst = false;
   const itemTaxGroups = new Map();
 
   for (const item of items) {
     if (item.not_quoted) { notQuoted += 1; continue; }
-    const amount = item.amount !== null && item.amount !== undefined && item.amount !== ''
+    let amount = item.amount !== null && item.amount !== undefined && item.amount !== ''
       ? num(item.amount)
       : round2(num(item.quantity, 0) * num(item.rate, 0));
     if (item.is_optional) {
       optionalTotal = round2(optionalTotal + amount);
       if (!includeOptional) continue;
     }
-    itemsTotal = round2(itemsTotal + amount);
-
     if (amount !== 0 && (num(item.amount, 0) !== 0 || num(item.rate, 0) !== 0)) {
       const hasItemRate = item.gst_rate !== null && item.gst_rate !== undefined && item.gst_rate !== '';
       const rate = hasItemRate ? num(item.gst_rate) : (headerGstRate ?? 18);
       if (!hasItemRate && headerGstRate === null) gstRateAssumed = true;
+
+      // Some quotations put the tax-inclusive line total in the amount cell.
+      // When quantity × rate plus the printed GST matches that amount, use the
+      // net quantity × rate as the taxable base so GST is not added twice.
+      const baseFromRate = round2(num(item.quantity, 0) * num(item.rate, 0));
+      if (baseFromRate > 0 && amount > baseFromRate) {
+        const grossFromRate = round2(baseFromRate + gstSplit(baseFromRate, rate, { interState }).total);
+        if (moneyMatches(amount, grossFromRate) && !moneyMatches(amount, baseFromRate)) {
+          amount = baseFromRate;
+          lineAmountsIncludeGst = true;
+        }
+      }
+
       const group = itemTaxGroups.get(rate) || { rate, amount: 0 };
       group.amount = round2(group.amount + amount);
       itemTaxGroups.set(rate, group);
     }
+    itemsTotal = round2(itemsTotal + amount);
   }
 
   // Fall back to printed figures when line pricing was not captured.
@@ -113,7 +128,11 @@ export function quotationCost(quotation, { interState = false, includeOptional =
   const quotedTotal = hasQuotedTotal ? round2(quotation.quoted_total) : null;
   // A total that includes only optional lines cannot stand in for the
   // comparable required scope. Ask for a required-line value or quoted basic.
-  const useQuotedTotal = !hasPricedLines && !hasOptionalOnlyPricing && quotedTotal !== null;
+  const calculatedLanded = hasLineBreakdown ? round2(taxable + gstAmount) : null;
+  // Honor a printed grand total when it reconciles with the line calculation;
+  // this keeps a GST-inclusive quotation total from being taxed a second time.
+  const useQuotedTotal = !hasOptionalOnlyPricing && quotedTotal !== null
+    && (!hasPricedLines || (calculatedLanded !== null && moneyMatches(quotedTotal, calculatedLanded)));
   const invalidPrice = useQuotedTotal ? quotedTotal < 0 : (hasLineBreakdown && taxable < 0);
 
   return {
@@ -129,8 +148,9 @@ export function quotationCost(quotation, { interState = false, includeOptional =
     gstRateLabel,
     mixedItemGstRates,
     gstAmount,
-    landed: useQuotedTotal ? quotedTotal : (hasLineBreakdown ? round2(taxable + gstAmount) : 0),
-    calculatedLanded: hasLineBreakdown ? round2(taxable + gstAmount) : null,
+    lineAmountsIncludeGst,
+    landed: useQuotedTotal ? quotedTotal : (calculatedLanded ?? 0),
+    calculatedLanded,
     lineCount: items.length,
     hasComparableValue: !invalidPrice && (hasPricedLines || hasQuotedBasic || (quotedTotal !== null && !hasOptionalOnlyPricing)),
     hasOptionalOnlyPricing,
@@ -467,7 +487,15 @@ export function buildComparison({
   if (totalMismatch.length) {
     flags.push({
       level: 'advisory',
-      message: `The calculated landed value differs from the printed quotation total by more than ₹1 for ${totalMismatch.map((r) => `${r.vendor_name} (printed ₹${r.quoted_total.toFixed(2)}, calculated ₹${r.cost.calculatedLanded.toFixed(2)})`).join('; ')}. The ranking uses the printed total when no priced lines were captured; check tax, freight, discount and scope.`,
+      message: `The line-based landed calculation differs from the printed quotation total by more than ₹1 for ${totalMismatch.map((r) => `${r.vendor_name} (printed ₹${r.quoted_total.toFixed(2)}, calculated ₹${r.cost.calculatedLanded.toFixed(2)})`).join('; ')}. The comparison uses the line-based calculation in these cases; check the extracted line amounts, tax, freight, discount and scope.`,
+    });
+  }
+
+  const inclusiveLineAmounts = rows.filter((r) => r.cost.lineAmountsIncludeGst);
+  if (inclusiveLineAmounts.length) {
+    flags.push({
+      level: 'advisory',
+      message: `Line amounts appear to include GST for ${inclusiveLineAmounts.map((r) => r.vendor_name).join(', ')}. The comparison uses quantity × rate as the taxable value to avoid adding GST twice; verify this against the quotation.`,
     });
   }
 

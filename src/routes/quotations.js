@@ -586,6 +586,14 @@ router.patch('/quotations/:id', wrap(async (req, res) => {
 
   if (!fields.length) throw httpError(400, 'There is nothing to change.');
 
+  // Any saved edit to machine-read figures invalidates the earlier review.
+  // The person must confirm the revised values again before submission.
+  if (existing.extraction_status === 'reviewed' && existing.source !== 'manual') {
+    set('extraction_status', 'extracted');
+    set('reviewed_by', null);
+    set('reviewed_at', null);
+  }
+
   values.push(id);
   await query(`UPDATE quotations SET ${fields.join(', ')}, updated_at = now() WHERE id = $${values.length}`, values);
 
@@ -633,6 +641,18 @@ router.put('/quotations/:id/items', wrap(async (req, res) => {
           item.remarks || null],
       );
     }
+
+    // Editing a machine-read schedule means the old confirmation no longer
+    // covers the saved lines. Hand-entered quotations remain hand-entered.
+    await query(
+      `UPDATE quotations SET
+         extraction_status = CASE WHEN source = 'manual' THEN extraction_status ELSE 'extracted' END,
+         reviewed_by = CASE WHEN source = 'manual' THEN reviewed_by ELSE NULL END,
+         reviewed_at = CASE WHEN source = 'manual' THEN reviewed_at ELSE NULL END,
+         updated_at = now()
+       WHERE id = $1`,
+      [id],
+    );
   });
 
   await audit(req, { noteId: quotation.note_id, action: 'quotation_items_updated', entity: 'quotation', entityId: id });
@@ -655,7 +675,7 @@ router.post('/quotations/:id/confirm', wrap(async (req, res) => {
     throw httpError(400, 'The vendor name is empty. Fill it in before confirming.');
   }
   const items = await many('SELECT * FROM quotation_items WHERE quotation_id = $1', [id]);
-  const quotedTotal = round2(items.filter((i) => !i.not_quoted).reduce((s, i) => s + num(i.amount, 0), 0));
+  const lineItemsTotal = round2(items.filter((i) => !i.not_quoted).reduce((s, i) => s + num(i.amount, 0), 0));
 
   if (!items.length && (quotation.quoted_basic === null || quotation.quoted_basic === undefined)
       && (quotation.quoted_total === null || quotation.quoted_total === undefined)) {
@@ -664,17 +684,16 @@ router.post('/quotations/:id/confirm', wrap(async (req, res) => {
 
   await query(
     `UPDATE quotations
-        SET extraction_status = 'reviewed', reviewed_by = $1, reviewed_at = now(),
-            quoted_basic = COALESCE($2, quoted_basic), updated_at = now()
-      WHERE id = $3`,
-    [req.user.id, items.length ? quotedTotal : null, id],
+        SET extraction_status = 'reviewed', reviewed_by = $1, reviewed_at = now(), updated_at = now()
+      WHERE id = $2`,
+    [req.user.id, id],
   );
 
   await query('UPDATE quotation_items SET needs_review = FALSE WHERE quotation_id = $1', [id]);
 
   await audit(req, {
     noteId: quotation.note_id, action: 'quotation_confirmed', entity: 'quotation', entityId: id,
-    detail: { vendor: quotation.vendor_name, basic: quotedTotal },
+    detail: { vendor: quotation.vendor_name, line_items_total: lineItemsTotal, quoted_basic: quotation.quoted_basic },
   });
 
   res.json({ note: await loadNote(quotation.note_id) });
