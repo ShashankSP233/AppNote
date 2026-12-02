@@ -870,7 +870,8 @@ function reviewScreen(note, q) {
       ? '<span class="badge approved">Confirmed</span>'
       : '<span class="badge bad">Not yet confirmed</span>'}
     <div class="spacer"></div>
-    ${locked ? '' : `<button class="btn" id="reextract">Read it again</button>`}
+    ${locked ? '' : `<button class="btn" id="reextract">Read it again</button>
+      <button class="btn" id="read-deeper">Read deeper with AI</button>`}
   </div>
 
   ${!q.vendor_source_id ? '<div class="notice">SiteERP is optional. Keep the vendor name from the quotation or type it here; this will not block confirmation.</div>' : ''}
@@ -1227,6 +1228,23 @@ WIRE.quotations = (note) => {
       toast(`Read again at ${result.extraction.confidence}% confidence.`, 'good');
       await reload();
     } catch (error) { showError(error); }
+  });
+
+  el('read-deeper')?.addEventListener('click', async () => {
+    if (!confirm('Read this attachment again with the AI reader? Any corrections you made to the lines will be replaced.')) return;
+    const button = el('read-deeper');
+    button.disabled = true;
+    button.textContent = 'Reading deeper…';
+    try {
+      const result = await api.post(`/quotations/${q.id}/reextract`, { mode: 'ai' });
+      toast(`AI reread finished at ${result.extraction.confidence}% confidence. Check every field against the quotation.`, 'good');
+      await reload();
+    } catch (error) {
+      showError(error);
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Read deeper with AI';
+    }
   });
 
   const recalcTotal = () => {

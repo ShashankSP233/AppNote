@@ -1,6 +1,6 @@
 // Extraction orchestrator.
 //
-// Chain: PDF text layer → OCR → local Python interpretation. Each attempt
+// Chain: PDF text layer → OCR → local docAI model when confidence is low. Each attempt
 // returns the same shape. Nothing goes straight into a comparison:
 // the result lands in the review screen with its confidence and its warnings,
 // and a person confirms it before the note can be submitted.
@@ -13,6 +13,7 @@ import { readWithAiService } from './ai-reader.js';
 import { readConfig as readAiConfig } from './ai-service.js';
 
 export const CONFIDENCE_FLOOR = Number(process.env.EXTRACTION_CONFIDENCE_FLOOR || 45);
+export const ESCALATION_CONFIDENCE = Number(process.env.EXTRACTION_ESCALATION_CONFIDENCE || 70);
 
 /** auto | text | ocr | ai | off */
 export const EXTRACTION_MODE = (process.env.EXTRACTION_MODE || 'off').toLowerCase();
@@ -46,7 +47,7 @@ function emptyResult(reason, { source = 'manual' } = {}) {
 /**
  * files: [{ buffer, originalName, mimeType }]
  */
-export async function extractFromFiles(files, { mode = EXTRACTION_MODE } = {}) {
+export async function extractFromFiles(files, { mode = EXTRACTION_MODE, escalateAi = true } = {}) {
   if (mode === 'off') {
     return emptyResult('Automatic extraction is switched off. Enter the figures from the attached copy.');
   }
@@ -65,7 +66,7 @@ export async function extractFromFiles(files, { mode = EXTRACTION_MODE } = {}) {
     if (readAiConfig().fallback === 'manual') {
       return emptyResult(`${reason} Enter the figures from the attached copy.`);
     }
-    const local = await extractFromFiles(files, { mode: 'auto' });
+    const local = await extractFromFiles(files, { mode: 'auto', escalateAi: false });
     local.warnings = [`${reason} The built-in reader was used instead.`, ...(local.warnings || [])];
     return local;
   }
@@ -111,7 +112,7 @@ export async function extractFromFiles(files, { mode = EXTRACTION_MODE } = {}) {
 
   const bestSoFar = attempts.sort((a, b) => b.confidence - a.confidence)[0];
   const needMore = mode === 'ocr'
-    || !bestSoFar || bestSoFar.confidence < CONFIDENCE_FLOOR;
+    || !bestSoFar || bestSoFar.confidence < ESCALATION_CONFIDENCE;
 
   // --- Stage 2: OCR -------------------------------------------------------
   if (needMore && mode !== 'text') {
@@ -119,7 +120,8 @@ export async function extractFromFiles(files, { mode = EXTRACTION_MODE } = {}) {
 
     for (const file of imageFiles) ocrTargets.push(file.buffer);
 
-    for (const file of scannedPdfBuffers) {
+    const pdfsToOcr = mode === 'auto' ? [...new Set([...scannedPdfBuffers, ...pdfFiles])] : scannedPdfBuffers;
+    for (const file of pdfsToOcr) {
       const rendered = await renderPdfPages(file.buffer);
       if (!rendered.available) {
         notes.push(rendered.reason);
@@ -147,7 +149,24 @@ export async function extractFromFiles(files, { mode = EXTRACTION_MODE } = {}) {
     }
   }
 
-  return finalise(attempts, notes, { pdfPageCount });
+  const local = finalise(attempts, notes, { pdfPageCount });
+  if (mode !== 'auto' || !escalateAi || local.confidence >= ESCALATION_CONFIDENCE) return local;
+
+  const outcome = await readWithAiService(files, { confidenceFloor: CONFIDENCE_FLOOR });
+  if (!outcome.result) {
+    console.warn(`[extract] AI escalation not used (${outcome.code}).`);
+    local.warnings.push(`AI escalation was attempted because the local reading scored ${local.confidence}%, but the AI reader could not be used: ${outcome.failure}`);
+    return local;
+  }
+
+  const ai = outcome.result;
+  if (ai.confidence > local.confidence) {
+    ai.warnings.unshift(`The local reader scored ${local.confidence}%, below the ${ESCALATION_CONFIDENCE}% escalation threshold. The quotation was escalated to the AI reader.`);
+    return ai;
+  }
+
+  local.warnings.push(`The local reading scored ${local.confidence}%, below the ${ESCALATION_CONFIDENCE}% escalation threshold. AI reading was also attempted (${ai.confidence}%); the higher-scoring local result is shown.`);
+  return local;
 }
 
 function finalise(attempts, notes, { pdfPageCount = 0 } = {}) {
