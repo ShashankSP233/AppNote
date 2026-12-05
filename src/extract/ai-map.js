@@ -5,6 +5,8 @@
 // ("calculated") are kept apart: every message produced by this file's
 // arithmetic starts with CALCULATED so a reviewer can tell them apart.
 
+import { isValidGstin, panFromGstin } from '../domain.js';
+
 const r2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 const money = (n) => r2(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const fold = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -118,6 +120,19 @@ export function mapResponse(body, { companyName = '', confidenceFloor = 45 } = {
     quoted_total: numOrNull(val(q.commercials.quoted_total)),
     warranty_text: textOrNull(val(q.warranty_text)),
   };
+
+  // GSTIN embeds the supplier's PAN. When the extracted GSTIN is valid,
+  // treat its embedded PAN as authoritative over a separately read PAN.
+  const gstin = String(f.vendor_gstin || '').toUpperCase().replace(/\s/g, '');
+  if (isValidGstin(gstin)) {
+    const gstinPan = panFromGstin(gstin);
+    if (gstinPan && f.vendor_pan !== gstinPan) {
+      if (f.vendor_pan) {
+        warnings.push(`The AI reader returned PAN ${f.vendor_pan}, which differs from the PAN embedded in the validated GSTIN. The PAN was corrected to ${gstinPan}.`);
+      }
+      f.vendor_pan = gstinPan;
+    }
+  }
   const gstAmount = numOrNull(val(q.tax.gst_amount));
 
   // The company itself is the buyer, never the supplier.

@@ -1723,6 +1723,8 @@ WIRE.items = (note) => {
 
 function accountsTab(note) {
   const isAccounts = ['accounts', 'admin'].includes(state.user.role);
+  const isPreparer = state.user.role === 'preparer' && editable(note);
+  const canEdit = isAccounts || isPreparer;
   const accounts = note.accounts || {};
   const catalogue = state.taxCatalogue;
   const deductions = note.deductions;
@@ -1733,7 +1735,8 @@ function accountsTab(note) {
   }
 
   return `
-  ${!isAccounts ? '<div class="notice info">This is the accounts view. Only the accounts team can change anything here.</div>' : ''}
+  ${isPreparer ? '<div class="notice info">Prepare the GST, TDS/TCS, vendor-check and tax-rate details here. Accounts will cross-check them and can correct anything before approving.</div>' : ''}
+  ${!canEdit ? '<div class="notice info">This tab is read-only for your role.</div>' : ''}
   ${isAccounts && !accounts.workflow_reviewed_at ? '<div class="notice warn">Accounts must save this review during the current approval round before the Accounts stage can approve it.</div>' : ''}
 
   <div class="card">
@@ -1748,7 +1751,7 @@ function accountsTab(note) {
         <thead><tr>
           <th class="shrink">#</th><th>Description</th><th class="shrink">HSN/SAC</th>
           <th class="right shrink">Amount</th><th class="shrink">Supply</th>
-          <th class="shrink">Proposed</th><th class="shrink">Confirmed rate</th>
+          <th class="shrink">Proposed</th><th class="shrink">${isPreparer ? 'Rate for Accounts review' : 'Confirmed rate'}</th>
           <th>Remark</th><th class="shrink">OK</th>
         </tr></thead>
         <tbody id="tax-body">
@@ -1762,9 +1765,9 @@ function accountsTab(note) {
               <td class="shrink">${esc(item.supply_type)}</td>
               <td class="shrink center">${item.gst_rate}%</td>
               <td class="shrink"><input name="verified_gst_rate" type="number" step="0.01" style="width:72px"
-                value="${item.verified_gst_rate ?? item.gst_rate}" ${isAccounts ? '' : 'disabled'}></td>
+                value="${item.verified_gst_rate ?? item.gst_rate}" ${canEdit ? '' : 'disabled'}></td>
               <td><input name="tax_remark" value="${esc(item.tax_remark || '')}"
-                placeholder="why the rate differs, if it does" ${isAccounts ? '' : 'disabled'}></td>
+                placeholder="why the rate differs, if it does" ${canEdit ? '' : 'disabled'}></td>
               <td class="shrink center"><input name="tax_verified" type="checkbox"
                 ${item.tax_verified ? 'checked' : ''} ${isAccounts ? '' : 'disabled'}></td>
             </tr>`;
@@ -1772,9 +1775,9 @@ function accountsTab(note) {
         </tbody>
       </table>
     </div>
-    ${isAccounts ? `<div class="card-body" style="border-top:1px solid var(--line-2);display:flex;gap:8px">
-      <button class="btn primary" id="save-tax">Save the tax check</button>
-      <button class="btn" id="verify-all">Confirm every line at the proposed rate</button>
+    ${canEdit ? `<div class="card-body" style="border-top:1px solid var(--line-2);display:flex;gap:8px">
+      <button class="btn primary" id="save-tax">${isAccounts ? 'Save the tax check' : 'Save prepared rates'}</button>
+      ${isAccounts ? '<button class="btn" id="verify-all">Confirm every line at the proposed rate</button>' : ''}
     </div>` : ''}
   </div>
 
@@ -1782,11 +1785,11 @@ function accountsTab(note) {
     <div class="card">
       <header><h3>Vendor checks</h3>
         <span class="spacer"></span>
-        <button class="btn small" id="run-checklist">Run the checks</button>
+        ${(canEdit || state.user.role === 'approver') ? '<button class="btn small" id="run-checklist">Run the checks</button>' : ''}
       </header>
       <div class="card-body">
-        <div id="checklist-output"><p class="muted">Run the checks to cross-verify the GSTIN against the PAN and look for a duplicate payment.</p></div>
-        <form id="accounts-form" ${isAccounts ? '' : 'inert'} style="margin-top:14px">
+        <div id="checklist-output"><p class="muted">${canEdit ? 'Run the checks to cross-verify the GSTIN against the PAN and look for a duplicate payment.' : 'Vendor verification and duplicate-payment findings appear here.'}</p></div>
+        <form id="accounts-form" ${canEdit ? '' : 'inert'} style="margin-top:14px">
           <label style="display:block;margin-bottom:7px">
             <input type="checkbox" name="gst_number_checked" ${accounts.gst_number_checked ? 'checked' : ''}>
             GST number verified on the portal</label>
@@ -1806,10 +1809,10 @@ function accountsTab(note) {
     <div class="card">
       <header><h3>TDS and TCS</h3>
         <span class="spacer"></span>
-        ${isAccounts ? '<button class="btn small" id="suggest-tds">Suggest</button>' : ''}
+        ${canEdit ? '<button class="btn small" id="suggest-tds">Suggest</button>' : ''}
       </header>
       <div class="card-body">
-        <form id="deduction-form" ${isAccounts ? '' : 'inert'}>
+        <form id="deduction-form" ${canEdit ? '' : 'inert'}>
           <label style="display:block;margin-bottom:8px">
             <input type="checkbox" name="tds_applicable" ${accounts.tds_applicable ? 'checked' : ''}> TDS applies</label>
           <div class="field-row">
@@ -1837,7 +1840,7 @@ function accountsTab(note) {
           <div class="field"><span>Remark</span><input name="tcs_remark" value="${esc(accounts.tcs_remark || '')}"></div>
           <div class="field"><span>Accounts remarks (printed on the note)</span>
             <textarea name="remarks">${esc(accounts.remarks || '')}</textarea></div>
-          ${isAccounts ? '<button class="btn primary" type="submit">Save</button>' : ''}
+          ${canEdit ? `<button class="btn primary" type="submit">${isPreparer ? 'Save prepared Accounts details' : 'Save'}</button>` : ''}
         </form>
       </div>
       <div class="figures">
@@ -1867,7 +1870,7 @@ WIRE.accounts = (note) => {
   el('save-tax')?.addEventListener('click', async () => {
     try {
       await api.post(`/notes/${note.id}/tax-verify`, { items: collectTax() });
-      toast('Tax check saved.', 'good');
+      toast(state.user.role === 'preparer' ? 'Prepared tax rates saved for Accounts review.' : 'Tax check saved.', 'good');
       await reload();
     } catch (error) { showError(error); }
   });
@@ -1934,7 +1937,7 @@ WIRE.accounts = (note) => {
     try {
       const result = await api.put(`/notes/${note.id}/accounts`, body);
       for (const warning of result.warnings || []) toast(warning, 'bad');
-      toast('Accounts saved.', 'good');
+      toast(state.user.role === 'preparer' ? 'Prepared Accounts details saved for cross-check.' : 'Accounts saved.', 'good');
       await reload();
     } catch (error) { showError(error); }
   });

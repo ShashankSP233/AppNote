@@ -26,14 +26,27 @@ async function requireNote(id) {
   return note;
 }
 
+function assertAccountsTabEditable(note, user) {
+  if (['accounts', 'admin'].includes(user.role)) return;
+  if (user.role !== 'preparer') throw httpError(403, 'Only the preparer and Accounts can edit this tab.');
+  if (!['draft', 'on_hold', 'rejected'].includes(note.status)) {
+    throw httpError(409, 'The preparer can edit Accounts details only while the note is a draft, on hold, or returned for edits.');
+  }
+  if (note.prepared_by !== user.id) throw httpError(403, 'Only the preparer can prepare these details.');
+}
+
+const isAccountsReviewer = (user) => ['accounts', 'admin'].includes(user.role);
+
 /**
  * Item-wise tax verification — the check the business asked for by name.
  * Accounts confirms or corrects the GST rate on each line, and the note keeps
  * both figures so the document can show what changed.
  */
-router.post('/notes/:id/tax-verify', requireRole('accounts', 'admin'), wrap(async (req, res) => {
+router.post('/notes/:id/tax-verify', requireRole('preparer', 'accounts', 'admin'), wrap(async (req, res) => {
   const noteId = Number(req.params.id);
   const note = await requireNote(noteId);
+  assertAccountsTabEditable(note, req.user);
+  const isReviewer = isAccountsReviewer(req.user);
 
   const entries = Array.isArray(req.body?.items) ? req.body.items : [];
   if (!entries.length) throw httpError(400, 'Send the lines to verify.');
@@ -45,12 +58,14 @@ router.post('/notes/:id/tax-verify', requireRole('accounts', 'admin'), wrap(asyn
       const itemId = Number(entry.id);
       if (!validIds.has(itemId)) continue;
 
-      const verified = entry.tax_verified !== false;
+      // Preparers can set up the proposed rate and remarks, but only Accounts
+      // can mark a line as verified for the approval gate.
+      const verified = isReviewer && entry.tax_verified !== false;
       const rate = entry.verified_gst_rate === null || entry.verified_gst_rate === undefined || entry.verified_gst_rate === ''
         ? null
         : num(entry.verified_gst_rate);
 
-      if (verified && rate !== null && (rate < 0 || rate > 50)) {
+      if (rate !== null && (rate < 0 || rate > 50)) {
         throw httpError(400, `${rate}% is not a sensible GST rate.`);
       }
 
@@ -65,8 +80,8 @@ router.post('/notes/:id/tax-verify', requireRole('accounts', 'admin'), wrap(asyn
            verified_by = CASE WHEN $1::boolean THEN $5::integer ELSE NULL::integer END,
            verified_at = CASE WHEN $1::boolean THEN now() ELSE NULL::timestamptz END
          WHERE id = $6 AND note_id = $7`,
-        [verified, verified ? rate : null, entry.tax_remark || null,
-          entry.tds_section_override ?? null, req.user.id, itemId, noteId],
+        [verified, rate, entry.tax_remark || null,
+          entry.tds_section_override ?? null, isReviewer ? req.user.id : null, itemId, noteId],
       );
     }
 
@@ -76,13 +91,14 @@ router.post('/notes/:id/tax-verify', requireRole('accounts', 'admin'), wrap(asyn
     );
 
     await query(
-      `INSERT INTO accounts_review (note_id, all_items_tax_verified, reviewed_by, reviewed_at, updated_at)
-       VALUES ($1,$2,$3,now(),now())
+      `INSERT INTO accounts_review (note_id, all_items_tax_verified, reviewed_by, reviewed_at, updated_at, workflow_reviewed_at)
+       VALUES ($1,$2,$3,CASE WHEN $4::boolean THEN now() ELSE NULL END,now(),NULL)
        ON CONFLICT (note_id) DO UPDATE
          SET all_items_tax_verified = EXCLUDED.all_items_tax_verified,
-             reviewed_by = EXCLUDED.reviewed_by, reviewed_at = now(),
+             reviewed_by = CASE WHEN $4::boolean THEN EXCLUDED.reviewed_by ELSE accounts_review.reviewed_by END,
+             reviewed_at = CASE WHEN $4::boolean THEN now() ELSE accounts_review.reviewed_at END,
              workflow_reviewed_at = NULL, updated_at = now()`,
-      [noteId, outstanding.count === 0, req.user.id],
+      [noteId, outstanding.count === 0, isReviewer ? req.user.id : null, isReviewer],
     );
   });
 
@@ -92,7 +108,7 @@ router.post('/notes/:id/tax-verify', requireRole('accounts', 'admin'), wrap(asyn
   });
 
   const refreshed = await loadNote(noteId, { includeSensitiveVendorDetails: true });
-  await refreshComputedAmounts(refreshed, req.user.id);
+  await refreshComputedAmounts(refreshed, isReviewer ? req.user.id : null);
   res.json({ note: await loadNote(noteId, { includeSensitiveVendorDetails: true }) });
 }));
 
@@ -112,9 +128,10 @@ async function refreshComputedAmounts(note, userId) {
   );
 }
 
-/** A starting point for TDS, which accounts then accepts or overrides. */
-router.get('/notes/:id/tax-suggestion', requireRole('accounts', 'admin'), wrap(async (req, res) => {
+/** A starting point for preparer setup; Accounts reviews or corrects it. */
+router.get('/notes/:id/tax-suggestion', requireRole('preparer', 'accounts', 'admin'), wrap(async (req, res) => {
   const note = await requireNote(req.params.id);
+  assertAccountsTabEditable(note, req.user);
   const selected = note.selected_quotation;
 
   if (!selected) throw httpError(400, 'No vendor has been selected on this note yet.');
@@ -138,10 +155,12 @@ router.get('/notes/:id/tax-suggestion', requireRole('accounts', 'admin'), wrap(a
   res.json({ suggestion, supplyType, disclaimer: TAX_DISCLAIMER });
 }));
 
-/** The accounts checklist and the TDS/TCS decision. */
-router.put('/notes/:id/accounts', requireRole('accounts', 'admin'), wrap(async (req, res) => {
+/** Preparers set up the details; Accounts rechecks and signs off this review. */
+router.put('/notes/:id/accounts', requireRole('preparer', 'accounts', 'admin'), wrap(async (req, res) => {
   const noteId = Number(req.params.id);
   const note = await requireNote(noteId);
+  assertAccountsTabEditable(note, req.user);
+  const isReviewer = isAccountsReviewer(req.user);
   const b = req.body || {};
 
   if (b.tds_applicable && !b.tds_section) {
@@ -188,7 +207,7 @@ router.put('/notes/:id/accounts', requireRole('accounts', 'admin'), wrap(async (
     deductions.tcs.applicable, deductions.tcs.section, deductions.tcs.rate,
     deductions.tcs.base, deductions.tcs.amount, b.tcs_remark || null,
     note.totals.basic, note.totals.gstTotal, note.totals.grandTotal, deductions.netPayable,
-    b.remarks || null, req.user.id,
+    b.remarks || null, isReviewer ? req.user.id : null, isReviewer,
   ];
 
   await query(
@@ -202,7 +221,10 @@ router.put('/notes/:id/accounts', requireRole('accounts', 'admin'), wrap(async (
         basic_amount, gst_amount, grand_total, net_payable, remarks, reviewed_by, reviewed_at, updated_at,
         workflow_reviewed_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
-             $25,$26,$27,$28,$29,$30,now(),now(),now())
+             $25,$26,$27,$28,$29,$30,
+             CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END,
+             now(),
+             CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END)
      ON CONFLICT (note_id) DO UPDATE SET
         gst_number_checked = EXCLUDED.gst_number_checked,
         gst_status = EXCLUDED.gst_status,
@@ -232,16 +254,16 @@ router.put('/notes/:id/accounts', requireRole('accounts', 'admin'), wrap(async (
         grand_total = EXCLUDED.grand_total,
         net_payable = EXCLUDED.net_payable,
         remarks = EXCLUDED.remarks,
-        reviewed_by = EXCLUDED.reviewed_by,
-        reviewed_at = now(),
+        reviewed_by = CASE WHEN $31::boolean THEN EXCLUDED.reviewed_by ELSE accounts_review.reviewed_by END,
+        reviewed_at = CASE WHEN $31::boolean THEN now() ELSE accounts_review.reviewed_at END,
         updated_at = now(),
-        workflow_reviewed_at = now()`,
+        workflow_reviewed_at = CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END`,
     values,
   );
 
   // Record the registration checks against the vendor too, so the next note
   // for the same vendor starts from a known position.
-  if (note.selected_quotation?.vendor_source_id
+  if (isReviewer && note.selected_quotation?.vendor_source_id
       && (b.gst_number_checked || b.pan_number_checked || b.bank_details_checked || b.msme_checked)) {
     await query(
       `INSERT INTO vendor_reviews
@@ -257,7 +279,7 @@ router.put('/notes/:id/accounts', requireRole('accounts', 'admin'), wrap(async (
       [note.selected_quotation.vendor_source_id, Boolean(b.gst_number_checked), Boolean(b.pan_number_checked),
         Boolean(b.bank_details_checked), Boolean(b.msme_checked), req.user.id],
     );
-  } else if (note.selected_quotation?.vendor_id && (b.gst_number_checked || b.pan_number_checked)) {
+  } else if (isReviewer && note.selected_quotation?.vendor_id && (b.gst_number_checked || b.pan_number_checked)) {
     await query(
       `UPDATE vendors SET
          gst_verified = CASE WHEN $1 THEN TRUE ELSE gst_verified END,
@@ -287,9 +309,10 @@ router.put('/notes/:id/accounts', requireRole('accounts', 'admin'), wrap(async (
  * What accounts should look at: registration cross-checks, duplicate payment
  * detection and anything left unverified.
  */
-router.get('/notes/:id/accounts/checklist', requireRole('accounts', 'approver', 'admin'), wrap(async (req, res) => {
+router.get('/notes/:id/accounts/checklist', requireRole('preparer', 'accounts', 'approver', 'admin'), wrap(async (req, res) => {
   const noteId = Number(req.params.id);
   const note = await requireNote(noteId);
+  if (req.user.role === 'preparer') assertAccountsTabEditable(note, req.user);
   const selected = note.selected_quotation;
 
   const findings = [];
