@@ -4,5 +4,6 @@ uploads/*
 !uploads/.gitkeep
 sample-output/
 .ocr-cache/
+*.traineddata
 *.log
 .DS_Store
