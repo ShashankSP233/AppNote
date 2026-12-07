@@ -419,6 +419,12 @@ CREATE TABLE IF NOT EXISTS payment_milestones (
   remarks         TEXT
 );
 
+ALTER TABLE payment_milestones
+  DROP CONSTRAINT IF EXISTS payment_milestones_basis_check;
+ALTER TABLE payment_milestones
+  ADD CONSTRAINT payment_milestones_basis_check
+  CHECK (basis IN ('basic','grand_total','gst','balance_gst'));
+
 CREATE INDEX IF NOT EXISTS idx_milestones_note ON payment_milestones(note_id);
 
 -- ---------------------------------------------------------------------------
