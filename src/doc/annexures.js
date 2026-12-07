@@ -342,7 +342,7 @@ export function scheduleAnnexure(note, letter) {
       headCell('Due', { width: 13 }),
       headCell('%', { width: 8 }),
       headCell('Basis', { width: 10 }),
-      headCell('Amount (₹)', { width: 13 }),
+      headCell('Net payment (₹)', { width: 13 }),
     ], { header: true }),
   ];
 
@@ -362,13 +362,32 @@ export function scheduleAnnexure(note, letter) {
       cell(milestone.trigger_event || '—', { align: ALIGN.LEFT, size: 9 }),
       cell(due, { align: ALIGN.CENTER, size: 9 }),
       cell(milestone.percent !== null ? `${num(milestone.percent)}%` : '—', { align: ALIGN.CENTER }),
-      cell(milestone.basis === 'basic' ? 'Basic' : 'Gross', { align: ALIGN.CENTER, size: 8.5 }),
-      moneyCell(money(milestone.amount)),
+      cell(milestone.basis === 'basic' ? 'Basic' : milestone.basis === 'gst' ? 'GST' : milestone.basis === 'balance_gst' ? 'Balance + GST' : 'Gross', { align: ALIGN.CENTER, size: 8.5 }),
+      cell([
+        para(`₹${money(milestone.amount)}`, { bold: true, size: 9, after: 0 }),
+        para(`Gross ₹${money(milestone.grossAmount ?? milestone.amount)} · TDS −₹${money(milestone.tdsAmount || 0)} · TCS +₹${money(milestone.tcsAmount || 0)}`,
+          { size: 7.5, color: COLOURS.MUTED, after: 0 }),
+      ], { align: ALIGN.RIGHT }),
     ]));
   });
 
   rows.push(row([
-    cell('Total scheduled', { span: 6, align: ALIGN.RIGHT, bold: true, fill: COLOURS.SOFT }),
+    cell('Gross scheduled', { span: 6, align: ALIGN.RIGHT, bold: true, fill: COLOURS.SOFT }),
+    moneyCell(money(schedule.grossScheduled ?? schedule.scheduled), { bold: true, fill: COLOURS.SOFT }),
+  ]));
+
+  rows.push(row([
+    cell('Less TDS', { span: 6, align: ALIGN.RIGHT, bold: true, fill: COLOURS.SOFT }),
+    moneyCell(money(note.deductions.tds.amount), { bold: true, fill: COLOURS.SOFT }),
+  ]));
+
+  rows.push(row([
+    cell('Add TCS', { span: 6, align: ALIGN.RIGHT, bold: true, fill: COLOURS.SOFT }),
+    moneyCell(money(note.deductions.tcs.amount), { bold: true, fill: COLOURS.SOFT }),
+  ]));
+
+  rows.push(row([
+    cell('Net scheduled', { span: 6, align: ALIGN.RIGHT, bold: true, fill: COLOURS.SOFT }),
     moneyCell(money(schedule.scheduled), { bold: true, fill: COLOURS.SOFT }),
   ]));
 
@@ -383,7 +402,7 @@ export function scheduleAnnexure(note, letter) {
   children.push(para(ldText, { size: 9.5 }));
 
   children.push(para([
-    text('Total scheduled in words: ', { bold: true, size: 9.5 }),
+    text('Net scheduled in words: ', { bold: true, size: 9.5 }),
     text(amountInWords(schedule.scheduled), { size: 9.5 }),
   ], { before: 4 }));
 

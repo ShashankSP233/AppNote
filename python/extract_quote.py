@@ -10,7 +10,7 @@ from datetime import date
 
 BUYER_PATTERN = re.compile(r"\bdharti\b|\byogayatan\b", re.I)
 BUSINESS_PATTERN = re.compile(
-    r"\b(private|pvt\.?|limited|ltd\.?|llp|industr(?:y|ies)|engineering|marine|"
+    r"\b(private|pvt\.?|limited|ltd\.?|llp|industr(?:y|ies)|engineering|marine|rubber|products?|manufactur(?:er|ing)|chemical(?:s)?|textiles?|"
     r"traders?|trading|corporation|company|enterprises?|services?|fabricators?|"
     r"suppliers?|agencies|works|systems|solutions)\b|&\s*co\b", re.I,
 )
@@ -21,6 +21,19 @@ NOISE_START = re.compile(
 )
 GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][A-Z0-9]Z[A-Z0-9])\b", re.I)
 PAN_RE = re.compile(r"\b([A-Z]{5}\d{4}[A-Z])\b", re.I)
+POSTAL_CODE_RE = re.compile(r"\b[1-9]\d{5}\b")
+INDIAN_STATES = (
+    "andhra pradesh", "arunachal pradesh", "assam", "bihar", "chhattisgarh", "goa", "gujarat",
+    "haryana", "himachal pradesh", "jharkhand", "karnataka", "kerala", "madhya pradesh",
+    "maharashtra", "manipur", "meghalaya", "mizoram", "nagaland", "odisha", "orissa", "punjab",
+    "rajasthan", "sikkim", "tamil nadu", "telangana", "tripura", "uttar pradesh", "uttarakhand",
+    "west bengal", "andaman and nicobar islands", "chandigarh", "dadra and nagar haveli",
+    "daman and diu", "delhi", "jammu and kashmir", "ladakh", "lakshadweep", "puducherry",
+)
+ADDRESS_MARKER_RE = re.compile(
+    r"\b(?:road|rd\.?|street|st\.?|lane|ln\.?|highway|hwy|pin\s*code|pincode|postal\s*code)\b|\b[1-9]\d{5}\b",
+    re.I,
+)
 MONTHS = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
     "jul": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10,
@@ -132,6 +145,14 @@ def find_vendor(lines: list[str]) -> str | None:
             trimmed = re.sub(r"\s+", " ", phrase).strip(" .,:;-|")
             if len(trimmed) < 4 or len(trimmed) > 85 or NOISE_START.search(trimmed):
                 continue
+            # Address lines often score highly because they contain multiple
+            # words and appear directly below the letterhead. Never treat a
+            # postal code, street, or clearly state-labelled address as a name.
+            if ADDRESS_MARKER_RE.search(trimmed) or (("," in trimmed or POSTAL_CODE_RE.search(trimmed)) and re.search(
+                r"\b(?:" + "|".join(re.escape(state) for state in INDIAN_STATES) + r")\b",
+                trimmed, re.I,
+            )):
+                continue
             if BUYER_PATTERN.search(trimmed) or GSTIN_RE.search(trimmed) or PAN_RE.fullmatch(trimmed):
                 continue
             if re.fullmatch(r"[\d\W]+", trimmed):
@@ -173,6 +194,72 @@ def find_vendor(lines: list[str]) -> str | None:
     if not candidates:
         return None
     return max(candidates)[2] or None
+
+
+def find_vendor_city(lines: list[str], vendor: str | None) -> str | None:
+    """Read the city from the supplier's nearby address, especially PIN/state lines."""
+    buyer_start = next((index for index, line in enumerate(lines)
+                        if re.search(r"details\s+of\s+buyer|buyer|billed\s*to|bill\s*to|consignee|shipped\s*to|ship\s*to", line, re.I)), len(lines))
+    vendor_index = None
+    if vendor:
+        words = [word for word in re.findall(r"[a-z0-9]+", vendor.lower()) if len(word) >= 3]
+        if words:
+            matches = [(sum(word in line.lower() for word in words), -index, index)
+                       for index, line in enumerate(lines[:buyer_start])]
+            if matches and max(matches)[0] > 0:
+                vendor_index = max(matches)[2]
+
+    header_end = min(buyer_start, 35)
+    if vendor_index is None:
+        nearby = list(enumerate(lines[:min(header_end, 15)]))
+    else:
+        nearby = [(index, lines[index]) for index in range(max(0, vendor_index - 1), min(header_end, vendor_index + 9))]
+
+    state_pattern = re.compile(r"\b(?:" + "|".join(re.escape(state) for state in INDIAN_STATES) + r")\b", re.I)
+    address_rows = []
+    for index, line in nearby:
+        if re.search(r"buyer|consignee|bill\s*to|ship\s*to|customer", line, re.I):
+            continue
+        has_state = bool(state_pattern.search(line))
+        has_postal = bool(POSTAL_CODE_RE.search(line))
+        has_street = bool(re.search(r"\b(?:road|rd\.?|street|st\.?|lane|ln\.?|highway|hwy)\b", line, re.I))
+        if has_postal or (has_state and (has_street or "," in line)):
+            address_rows.append((0 if has_postal else 1, abs(index - (vendor_index or 0)), index, line))
+
+    for _, _, _, line in sorted(address_rows):
+        candidate = line
+        # A city following a street label is a strong location signal:
+        # "O.T. ROAD, BALASORE - 756001, ODISHA" -> "BALASORE".
+        after_street = re.search(
+            r"\b(?:road|rd\.?|street|st\.?|lane|ln\.?|highway|hwy)\b[\s,:|-]*([A-Za-z][A-Za-z .'-]{1,50})",
+            candidate, re.I,
+        )
+        if after_street:
+            candidate = after_street.group(1)
+        candidate = POSTAL_CODE_RE.sub(" ", candidate)
+        candidate = state_pattern.sub(" ", candidate)
+        candidate = re.sub(r"(?i)\b(?:pin\s*code|pincode|postal\s*code|district|dist\.?|near|opposite|opp\.?)\b", " ", candidate)
+
+        # Prefer the last comma-delimited address component before the state;
+        # otherwise strip road/building remnants and use the final place words.
+        components = [part.strip(" ,.-") for part in re.split(r"[,;|]", candidate) if part.strip(" ,.-")]
+        usable = []
+        for part in components:
+            part = re.sub(r"\b(?:plot|plot\s*no|house|no|number|block|sector|phase|midc|industrial\s+area)\b", " ", part, flags=re.I)
+            part = re.sub(r"\b\d+[A-Za-z/-]*\b", " ", part)
+            part = re.sub(r"\s+", " ", part).strip(" ,.-")
+            if part and re.search(r"[A-Za-z]", part) and not re.search(r"\b(?:road|street|lane|highway|market|nagar|colony|estate)\b", part, re.I):
+                usable.append(part)
+        if usable:
+            picked = usable[-1]
+        else:
+            words = re.findall(r"[A-Za-z]+", candidate)
+            words = [word for word in words if word.lower() not in {"road", "street", "lane", "highway", "plot", "house", "no", "block", "sector", "phase", "midc", "industrial", "area"}]
+            picked = " ".join(words[-2:])
+        picked = re.sub(r"\s+", " ", picked).strip(" ,.-")
+        if len(picked) >= 3 and len(picked) <= 50 and not state_pattern.search(picked):
+            return picked.title()
+    return None
 
 
 def find_gstin(text: str, vendor: str | None) -> str | None:
@@ -266,8 +353,8 @@ def find_pan(text: str, gstin: str | None) -> str | None:
 
 def find_reference(lines: list[str]) -> str | None:
     patterns = [
-        re.compile(r"\b(?:quotation|quote|offer|proforma|pro forma)\s*(?:no\.?|number|#|ref(?:erence)?)?\s*[:#-]\s*([A-Z0-9][A-Z0-9/_.-]{1,50})", re.I),
-        re.compile(r"\b(?:quotation|quote|offer)\s*(?:no\.?|number|#|ref(?:erence)?)\s+([A-Z0-9][A-Z0-9/_.-]{1,50})", re.I),
+        re.compile(r"\b(?:quotation|quote|offer|proforma|pro forma|tax\s*invoice|invoice)\s*(?:no\.?|number|#|ref(?:erence)?)?\s*[:#-]\s*([A-Z0-9][A-Z0-9/_.-]{1,50})", re.I),
+        re.compile(r"\b(?:quotation|quote|offer|tax\s*invoice|invoice)\s*(?:no\.?|number|#|ref(?:erence)?)\s+([A-Z0-9][A-Z0-9/_.-]{1,50})", re.I),
     ]
     for pattern in patterns:
         for line in lines[:50]:
@@ -376,9 +463,9 @@ def find_totals(lines: list[str]):
         if not values:
             continue
         value = values[-1]
-        if re.search(r"grand\s*total|net\s*(?:payable|amount)|total\s*amount(?:\s*(?:after|including|incl\.?|inclusive of)\s*(?:gst|tax))?|amount\s*payable|invoice total|total\s*(?:after|including|incl\.?|inclusive of)\s*(?:gst|tax)", low):
+        if re.search(r"grand\s*total|net\s*(?:payable|amount)|total\s*(?:amount|value)(?:\s*(?:after|including|incl\.?|inclusive of)\s*(?:gst|tax))?|amount\s*payable|invoice total|total\s*(?:after|including|incl\.?|inclusive of)\s*(?:gst|tax)", low):
             grand_candidates.append((10, index, value))
-        elif re.search(r"taxable\s*(?:value|amount)|total\s*taxable|sub\s*-?\s*total|total\s*basic|basic\s*(?:value|amount)", low) and not re.search(r"\b(?:cgst|sgst|igst|gst)\b", low):
+        elif re.search(r"taxable\s*(?:value|amount)|total\s*taxable|total\s*before\s*tax|sub\s*-?\s*total|total\s*basic|basic\s*(?:value|amount)", low) and not re.search(r"\b(?:cgst|sgst|igst|gst)\b", low):
             # “Taxable” is the basic amount before GST. Do not filter it out
             # just because its spelling begins with “tax”.
             basic_candidates.append((8, index, value))
@@ -412,6 +499,22 @@ def find_totals(lines: list[str]):
         else:
             total_warnings.append("A total is printed without a clear basic or grand-total label. It was left for manual review.")
     return basic, tax, grand, total_warnings
+
+
+def find_gst_treatment(lines: list[str], basic: float | None, tax: float | None,
+                       grand: float | None, gst_rate: float | None) -> str:
+    text = " ".join(lines[:120])
+    if re.search(r"\b(?:gst|tax(?:es)?)\s*(?:is\s*)?(?:included|inclusive|incl\.?\s*(?:of\s*)?(?:gst|tax))\b|\binclusive\s+of\s+(?:gst|tax(?:es)?)\b", text, re.I):
+        return "included"
+    if re.search(r"\b(?:gst|tax(?:es)?)\s*(?:is\s*)?(?:extra|excluded|exclusive|additional)\b|\b(?:plus|\+)\s*gst\b", text, re.I):
+        return "exclusive"
+    if basic is not None and grand is not None:
+        expected_tax = tax if tax is not None else (basic * gst_rate / 100 if gst_rate is not None else None)
+        if expected_tax is not None and abs(grand - basic - expected_tax) <= max(2, grand * 0.005):
+            return "included"
+        if abs(grand - basic) <= max(1, grand * 0.002):
+            return "exclusive"
+    return "unknown"
 
 
 def split_cells(line: str) -> list[str]:
@@ -593,6 +696,7 @@ def parse_quotation(raw_text: str, source: str = "pdf_text") -> dict:
         }
 
     vendor = find_vendor(lines)
+    vendor_city = find_vendor_city(lines, vendor)
     gstin = find_gstin(text, vendor)
     pan = find_pan(text, gstin)
     ref = find_reference(lines)
@@ -612,6 +716,7 @@ def parse_quotation(raw_text: str, source: str = "pdf_text") -> dict:
         gst_rate = item_rates.pop()
     elif len(item_rates) > 1:
         warnings.append("Different GST rates were found across quotation items. Check the GST rate on each line.")
+    gst_treatment = find_gst_treatment(lines, basic, tax, grand, gst_rate)
 
     item_sum = round(sum(float(item["amount"] or 0) for item in items), 2) if items else None
     if item_sum is not None and basic is not None and abs(item_sum - basic) > max(2, basic * 0.01):
@@ -626,6 +731,7 @@ def parse_quotation(raw_text: str, source: str = "pdf_text") -> dict:
 
     fields = {
         "vendor_name": vendor,
+        "vendor_city": vendor_city,
         "vendor_gstin": gstin,
         "vendor_pan": pan,
         "quotation_ref": ref,
@@ -639,6 +745,7 @@ def parse_quotation(raw_text: str, source: str = "pdf_text") -> dict:
         "retention_percent": retention,
         "payment_terms_text": payment_text,
         "gst_rate": gst_rate,
+        "gst_treatment": gst_treatment,
         "quoted_basic": basic,
         "quoted_total": grand,
     }

@@ -463,9 +463,18 @@ router.post('/:id/select-vendor', wrap(async (req, res) => {
   await query(
     `UPDATE approval_notes
         SET selected_quotation_id = $1, selection_reason = $2, selected_by = $3,
+            item_description = CASE
+              WHEN item_description IS NULL OR btrim(item_description) = ''
+                OR item_description ILIKE 'We need%received quote%'
+              THEN $5
+              WHEN strpos(lower(item_description), lower($6)) = 0
+              THEN btrim(item_description) || ' We have received a quotation from ' || $6 || '. The detail is as under:'
+              ELSE item_description END,
             selected_at = now(), updated_at = now()
       WHERE id = $4`,
-    [quotationId, reason, req.user.id, id],
+    [quotationId, reason, req.user.id, id,
+      `We need ${(note.items || []).map((item) => item.description).filter(Boolean).join(', ') || 'the items described in the requisition'}. We have received a quotation from ${quotation.vendor_name}. The detail is as under:`,
+      quotation.vendor_name],
   );
 
   await audit(req, {

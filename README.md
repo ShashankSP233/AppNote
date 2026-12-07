@@ -107,6 +107,21 @@ npm run db:reset
 npm run dev
 ```
 
+Quotation extraction learns from confirmed corrections. The app runs a bounded
+confidence-weight calibration automatically on the **first Saturday of each
+month at 12:00 a.m. IST**. It records the evidence, intended improvement, and
+weights changed in `extraction_learning_runs`. To run the same learning step
+from the server at any time, run `npm run extraction:learn` from the AppNote
+folder. At least five confirmed examples per extraction source are required
+before that source's weight changes; confidence adjustments are capped.
+Each run reports the extraction method/model, most-edited fields, confidence
+bands, and likely causes inferred from correction patterns. These causes are
+estimates, not reasons supplied by users. The report omits quotation values.
+Read the last saved report with
+`npm run extraction:report`, or as an administrator at
+`/api/extraction-learning/report`. AI retraining and parser-rule changes are
+not automatic; the report is evidence for a programmer to review.
+
 Open **http://localhost:8080** on this PC. From another device on the same
 private network, open **http://192.168.1.143:8080** (or use this PC's current
 LAN address if it changes). The `.env` binds the app to all network interfaces;

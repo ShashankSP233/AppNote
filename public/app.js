@@ -167,12 +167,24 @@ function openModal(title, html) {
   el('modal-body').innerHTML = html;
   el('modal').hidden = false;
 }
-function closeModal() { el('modal').hidden = true; el('modal').classList.remove('new-note-modal'); el('modal-body').innerHTML = ''; }
+function closeModal() { el('modal').hidden = true; el('discard-note-prompt').hidden = true; el('modal').classList.remove('new-note-modal'); el('modal-body').innerHTML = ''; }
 
-el('modal-close').addEventListener('click', closeModal);
+function closeModalOrAskToDiscard() {
+  const form = el('new-note-form');
+  if (form && form.dataset.dirty === 'true') {
+    el('discard-note-prompt').hidden = false;
+    el('discard-note-no').focus();
+    return;
+  }
+  closeModal();
+}
+
+el('modal-close').addEventListener('click', closeModalOrAskToDiscard);
 el('modal').addEventListener('click', (event) => {
-  if (event.target === el('modal')) closeModal();
+  if (event.target === el('modal')) closeModalOrAskToDiscard();
 });
+el('discard-note-no').addEventListener('click', () => { el('discard-note-prompt').hidden = true; });
+el('discard-note-yes').addEventListener('click', closeModal);
 
 function loading(message = 'Loading…') {
   view().innerHTML = `<div class="loading"><span class="spinner"></span> ${esc(message)}</div>`;
@@ -460,7 +472,7 @@ async function newNoteDialog() {
       results.innerHTML = data.requisitions.length
         ? `<option value="">Choose a requisition…</option>${data.requisitions.map((r) => {
           const requisitionStatus = String(r.source_status || 'unknown');
-          return `<option value="${esc(r.source_id)}" data-project="${esc(r.project_name || r.site_name || 'No project')}" data-reference="${esc(r.ref_number)}" data-status="${esc(requisitionStatus)}" data-items="${r.item_count}">${esc(r.ref_number)} · ${esc(r.project_name || r.site_name || 'No project')} · ${esc(requisitionStatus.replaceAll('_', ' '))} · ${fmtDate(r.requisition_date)} · ${r.item_count} item(s)</option>`;
+          return `<option value="${esc(r.source_id)}" data-project="${esc(r.project_name || r.site_name || 'No project')}" data-reference="${esc(r.ref_number)}" data-status="${esc(requisitionStatus)}" data-items="${r.item_count}" data-description="${esc(r.purpose || r.notes || '')}">${esc(r.ref_number)} · ${esc(r.project_name || r.site_name || 'No project')} · ${esc(requisitionStatus.replaceAll('_', ' '))} · ${fmtDate(r.requisition_date)} · ${r.item_count} item(s)</option>`;
         }).join('')}`
         : '<option value="">No requisitions match these filters.</option>';
       el('req-page').textContent = total ? `${offset + 1}–${Math.min(offset + pageSize, total)} of ${total}` : '0 requisitions';
@@ -479,7 +491,7 @@ async function newNoteDialog() {
     const holder = el('req-selected-project');
     if (!option?.value) { holder.hidden = true; holder.textContent = ''; return; }
     holder.hidden = false;
-    holder.innerHTML = `<span class="req-selected-check">✓</span><div class="req-selected-copy"><small>Selected requisition</small><strong>${esc(option.dataset.reference || option.textContent.split(' · ')[0])}</strong><span>${esc(option.dataset.project || 'No project')} · ${esc(option.dataset.items || '0')} item(s)</span></div><span class="badge ${option.dataset.status === 'approved' ? 'approved' : 'draft'}">${esc((option.dataset.status || '').replaceAll('_', ' '))}</span>`;
+    holder.innerHTML = `<span class="req-selected-check">✓</span><div class="req-selected-copy"><small>Selected requisition</small><strong>${esc(option.dataset.reference || option.textContent.split(' · ')[0])}</strong><span>${esc(option.dataset.project || 'No project')} · ${esc(option.dataset.items || '0')} item(s)</span>${option.dataset.description ? `<span>${esc(option.dataset.description)}</span>` : '<span>No requisition description recorded.</span>'}</div><span class="badge ${option.dataset.status === 'approved' ? 'approved' : 'draft'}">${esc((option.dataset.status || '').replaceAll('_', ' '))}</span>`;
   };
   const debouncedSearch = debounce(() => { offset = 0; queryRows(); }, 300);
   search.addEventListener('input', debouncedSearch);
@@ -487,6 +499,8 @@ async function newNoteDialog() {
     el(id).addEventListener('change', () => { offset = 0; queryRows(); });
   }
   results.addEventListener('change', showSelectedProject);
+  el('new-note-form').addEventListener('input', (event) => { event.currentTarget.dataset.dirty = 'true'; });
+  el('new-note-form').addEventListener('change', (event) => { event.currentTarget.dataset.dirty = 'true'; });
   el('req-prev').addEventListener('click', () => { offset = Math.max(0, offset - pageSize); queryRows(); });
   el('req-next').addEventListener('click', () => { if (offset + pageSize < total) { offset += pageSize; queryRows(); } });
   el('req-refresh').addEventListener('click', queryRows);
@@ -963,6 +977,13 @@ function reviewScreen(note, q) {
               <div class="field"><span>Basic as printed ₹</span><input type="number" step="0.01" name="quoted_basic" value="${q.quoted_basic ?? ''}"></div>
               <div class="field"><span>Total as printed ₹</span><input type="number" step="0.01" name="quoted_total" value="${q.quoted_total ?? ''}"></div>
             </div>
+            <div class="field"><span>GST treatment of printed total</span>
+              <select name="gst_treatment">
+                <option value="unknown" ${(q.gst_treatment || 'unknown') === 'unknown' ? 'selected' : ''}>Unclear — treat printed total as GST included</option>
+                <option value="included" ${q.gst_treatment === 'included' ? 'selected' : ''}>GST included — do not add GST again</option>
+                <option value="exclusive" ${q.gst_treatment === 'exclusive' ? 'selected' : ''}>GST exclusive — add GST once</option>
+              </select>
+            </div>
             <div class="field"><span>Warranty</span><input name="warranty_text" value="${esc(q.warranty_text || '')}"></div>
             <div class="field"><span>Remarks</span><input name="remarks" value="${esc(q.remarks || '')}"></div>
             ${locked ? '' : '<button class="btn" type="submit">Save header</button>'}
@@ -981,14 +1002,14 @@ function reviewScreen(note, q) {
       <table class="data" id="lines-table">
         <thead><tr>
           <th class="shrink">#</th><th>Description</th><th class="shrink">Qty</th>
-          <th class="shrink">Unit</th><th class="shrink">Rate</th><th class="shrink">Amount</th>
+          <th class="shrink">Unit</th><th class="shrink">HSN/SAC</th><th class="shrink">Rate</th><th class="shrink">Amount</th>
           <th class="shrink">Not quoted</th><th class="shrink">Optional</th><th class="shrink"></th>
         </tr></thead>
         <tbody id="lines-body">
           ${(q.items || []).map((item, index) => lineRow(item, index, locked)).join('')}
         </tbody>
         <tfoot><tr>
-          <td colspan="5" class="right">Total as quoted</td>
+          <td colspan="6" class="right">Total as quoted</td>
           <td class="num" id="lines-total">0.00</td>
           <td colspan="3"></td>
         </tr></tfoot>
@@ -1021,6 +1042,7 @@ function lineRow(item, index, locked) {
       ${item.needs_review ? '<div class="flag">This line did not multiply out — check it.</div>' : ''}</td>
     <td class="shrink"><input name="quantity" type="number" step="0.001" style="width:72px" value="${item.quantity ?? 1}" ${attrs}></td>
     <td class="shrink"><input name="unit" style="width:58px" value="${esc(item.unit || 'Nos')}" ${attrs}></td>
+    <td class="shrink"><input name="hsn_sac" style="width:84px" value="${esc(item.hsn_sac || '')}" placeholder="if shown" ${attrs}></td>
     <td class="shrink"><input name="rate" type="number" step="0.0001" style="width:96px" value="${item.rate ?? 0}" ${attrs}></td>
     <td class="shrink"><input name="amount" type="number" step="0.01" style="width:104px" value="${item.amount ?? ''}" ${attrs}></td>
     <td class="shrink center"><input name="not_quoted" type="checkbox" ${item.not_quoted ? 'checked' : ''} ${attrs}></td>
@@ -1316,6 +1338,7 @@ WIRE.quotations = (note) => {
     description: tr.querySelector('[name=description]').value,
     quantity: tr.querySelector('[name=quantity]').value,
     unit: tr.querySelector('[name=unit]').value,
+    hsn_sac: tr.querySelector('[name=hsn_sac]').value,
     rate: tr.querySelector('[name=rate]').value,
     amount: tr.querySelector('[name=amount]').value,
     not_quoted: tr.querySelector('[name=not_quoted]').checked,
@@ -1384,6 +1407,9 @@ function compareTab(note) {
           ${line('Add freight', (r) => (r.cost.hasBreakdown && r.cost.freight ? money(r.cost.freight) : '—'))}
           ${line('Taxable value', (r) => (r.cost.basic !== null ? `<b>${money(r.cost.basic)}</b>` : '—'))}
           ${line('GST', (r) => (r.cost.gstAmount !== null ? `${money(r.cost.gstAmount)} <span class="muted">@${esc(r.cost.gstRateLabel || `${r.cost.gstRate}%`)}</span>` : '—'))}
+          ${line('GST basis', (r) => (r.cost.gstTreatment === 'included' ? 'Included in printed total'
+            : r.cost.gstTreatment === 'exclusive' ? 'Added once to exclusive amount'
+              : (r.quoted_total !== null ? 'Unclear; printed total treated as inclusive' : 'Not stated')))}
           ${rows.some((r) => r.quoted_total !== null) ? line('Total as quoted', (r) => (r.quoted_total !== null ? money(r.quoted_total) : '—')) : ''}
           ${line('Landed cost', (r) => (r.cost.hasComparableValue ? `<b>${money(r.cost.landed)}</b>` : '—'), { bestOf: (r) => r.price_rank === 1 })}
           ${line('Price position', (r) => (r.price_rank ? `<span class="badge ${r.price_rank === 1 ? 'l1' : 'draft'}">L${r.price_rank}</span>` : '—'))}
@@ -1974,14 +2000,20 @@ function scheduleTab(note) {
           <th class="shrink">#</th><th>Milestone</th><th>Trigger</th>
           <th class="shrink">Days</th><th class="shrink">%</th><th class="shrink">Basis</th>
           <th class="shrink">Fixed ₹</th><th class="shrink">Retention</th>
-          <th class="right shrink">Amount</th><th class="shrink"></th>
+          <th class="right shrink">Net payment</th><th class="shrink"></th>
         </tr></thead>
         <tbody id="milestones-body">
           ${schedule.rows.map((m, index) => milestoneRow(m, index, locked)).join('')}
         </tbody>
         <tfoot>
-          <tr><td colspan="8" class="right">Scheduled</td>
-            <td class="num">${money(schedule.scheduled)}</td><td></td></tr>
+          <tr><td colspan="8" class="right">Gross scheduled</td>
+            <td class="num" id="schedule-gross">${money(schedule.grossScheduled ?? schedule.scheduled)}</td><td></td></tr>
+          <tr><td colspan="8" class="right">Less TDS</td>
+            <td class="num" id="schedule-tds">${money(note.deductions.tds.amount)}</td><td></td></tr>
+          <tr><td colspan="8" class="right">Add TCS</td>
+            <td class="num" id="schedule-tcs">${money(note.deductions.tcs.amount)}</td><td></td></tr>
+          <tr><td colspan="8" class="right">Net scheduled</td>
+            <td class="num" id="schedule-scheduled">${money(schedule.scheduled)}</td><td></td></tr>
           <tr><td colspan="8" class="right">Net payable</td>
             <td class="num">${money(schedule.target)}</td><td></td></tr>
         </tfoot>
@@ -1990,33 +2022,76 @@ function scheduleTab(note) {
     ${locked ? '' : '<div class="card-body" style="border-top:1px solid var(--line-2)"><button class="btn primary" id="save-milestones">Save the schedule</button></div>'}
   </div>
 
-  ${!schedule.reconciles && schedule.rows.length ? `<div class="notice amber">
+  <div id="schedule-warning">${!schedule.reconciles && schedule.rows.length ? `<div class="notice amber">
     <strong>The schedule does not add up to the payable value</strong>
-    ${schedule.warnings.map(esc).join(' ')}</div>` : ''}`;
+    ${schedule.warnings.map(esc).join(' ')}</div>` : ''}</div>`;
 }
 
 function milestoneRow(m, index, locked) {
   const attrs = locked ? 'disabled' : '';
+  const percentAttrs = locked || m.basis === 'balance_gst' ? 'disabled' : '';
   return `<tr data-milestone>
     <td class="shrink">${index + 1}</td>
     <td><input name="milestone" value="${esc(m.milestone || '')}" ${attrs}></td>
     <td><input name="trigger_event" value="${esc(m.trigger_event || '')}" placeholder="PO release / proforma invoice" ${attrs}></td>
     <td class="shrink"><input name="due_offset_days" type="number" style="width:62px" value="${m.due_offset_days ?? ''}" ${attrs}></td>
-    <td class="shrink"><input name="percent" type="number" step="0.01" style="width:68px" value="${m.percent ?? ''}" ${attrs}></td>
+    <td class="shrink"><input name="percent" type="number" step="0.01" style="width:68px" value="${m.percent ?? ''}" ${percentAttrs}></td>
     <td class="shrink"><select name="basis" style="width:88px" ${attrs}>
       <option value="grand_total" ${m.basis === 'grand_total' ? 'selected' : ''}>Gross</option>
       <option value="basic" ${m.basis === 'basic' ? 'selected' : ''}>Basic</option>
+      <option value="gst" ${m.basis === 'gst' ? 'selected' : ''}>GST only</option>
+      <option value="balance_gst" ${m.basis === 'balance_gst' ? 'selected' : ''}>Balance + GST</option>
     </select></td>
     <td class="shrink"><input name="fixed_amount" type="number" step="0.01" style="width:100px" value="${m.fixed_amount ?? ''}" ${attrs}></td>
     <td class="shrink center"><input name="is_retention" type="checkbox" ${m.is_retention ? 'checked' : ''} ${attrs}></td>
-    <td class="num shrink">${money(m.amount)}</td>
+    <td class="num shrink"><span data-milestone-amount>${money(m.amount)}</span>
+      <small class="muted" data-milestone-tax>Gross ${money(m.grossAmount ?? m.amount)} · TDS −${money(m.tdsAmount || 0)} · TCS +${money(m.tcsAmount || 0)}</small></td>
     <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-milestone>✕</button>'}</td>
   </tr>`;
 }
 
 WIRE.schedule = (note) => {
+  const recalculate = () => {
+    const rows = [...view().querySelectorAll('[data-milestone]')];
+    let precedingGross = 0;
+    const gross = rows.map((tr) => {
+      const basis = tr.querySelector('[name=basis]').value;
+      const base = basis === 'basic' ? Number(note.totals.basic || 0)
+        : basis === 'gst' ? Number(note.totals.gstTotal || 0)
+          : basis === 'balance_gst' ? Number(note.totals.grandTotal || 0) - precedingGross : Number(note.totals.grandTotal || 0);
+      const fixed = tr.querySelector('[name=fixed_amount]').value;
+      const percent = tr.querySelector('[name=percent]').value;
+      const amount = fixed !== '' ? Number(fixed) : basis === 'balance_gst' ? base : base * (Number(percent || 0) / 100);
+      precedingGross = Math.round((precedingGross + amount) * 100) / 100;
+      return amount;
+    });
+    const grossTotal = gross.reduce((sum, amount) => sum + amount, 0);
+    let scheduled = 0;
+    rows.forEach((tr, index) => {
+      const share = Number(note.totals.grandTotal || 0) ? gross[index] / Number(note.totals.grandTotal) : 0;
+      const tds = Math.round(Number(note.deductions.tds.amount || 0) * share * 100) / 100;
+      const tcs = Math.round(Number(note.deductions.tcs.amount || 0) * share * 100) / 100;
+      const amount = Math.round((gross[index] - tds + tcs) * 100) / 100;
+      tr.querySelector('[data-milestone-amount]').textContent = money(amount);
+      tr.querySelector('[data-milestone-tax]').textContent = `Gross ${money(gross[index])} · TDS −${money(tds)} · TCS +${money(tcs)}`;
+      scheduled += amount;
+    });
+    scheduled = Math.round(scheduled * 100) / 100;
+    el('schedule-gross').textContent = money(grossTotal);
+    el('schedule-tds').textContent = money(grossTotal ? Number(note.deductions.tds.amount || 0) * grossTotal / Number(note.totals.grandTotal || 1) : 0);
+    el('schedule-tcs').textContent = money(grossTotal ? Number(note.deductions.tcs.amount || 0) * grossTotal / Number(note.totals.grandTotal || 1) : 0);
+    el('schedule-scheduled').textContent = money(scheduled);
+    const difference = Math.round((Number(note.deductions.netPayable || 0) - scheduled) * 100) / 100;
+    el('schedule-warning').innerHTML = rows.length && Math.abs(difference) > 1
+      ? `<div class="notice amber"><strong>The schedule does not add up to the payable value</strong> The schedule totals ${money(scheduled)} against a payable value of ${money(note.deductions.netPayable)}, a difference of ${money(difference)}.</div>` : '';
+  };
   const wireMilestone = (tr) => {
-    tr.querySelector('[data-remove-milestone]')?.addEventListener('click', () => tr.remove());
+    tr.querySelector('[data-remove-milestone]')?.addEventListener('click', () => { tr.remove(); recalculate(); });
+    tr.querySelectorAll('input, select').forEach((field) => field.addEventListener('input', recalculate));
+    tr.querySelectorAll('select').forEach((field) => field.addEventListener('change', () => {
+      if (field.name === 'basis') tr.querySelector('[name=percent]').disabled = field.value === 'balance_gst';
+      recalculate();
+    }));
   };
   view().querySelectorAll('[data-milestone]').forEach(wireMilestone);
 
@@ -2030,15 +2105,41 @@ WIRE.schedule = (note) => {
     return tr;
   };
 
+  const ensureGstMilestone = () => {
+    const rows = [...el('milestones-body').querySelectorAll('[data-milestone]')];
+    let gstRow = rows.find((row) => row.querySelector('[name=basis]').value === 'gst');
+    if (!gstRow) gstRow = addRow({ milestone: 'GST on the full amount', trigger_event: 'With final payment', percent: 100, basis: 'gst' });
+    gstRow.querySelector('[name=milestone]').value ||= 'GST on the full amount';
+    gstRow.querySelector('[name=basis]').value = 'gst';
+    gstRow.querySelector('[name=percent]').value = 100;
+    gstRow.querySelector('[name=percent]').disabled = false;
+    gstRow.querySelector('[name=fixed_amount]').value = '';
+    if (gstRow !== rows.at(-1)) el('milestones-body').append(gstRow);
+    recalculate();
+  };
+
   el('add-milestone')?.addEventListener('click', () => {
     addRow({ milestone: '', basis: 'grand_total' }).querySelector('[name=milestone]').focus();
   });
 
   el('preset-5050')?.addEventListener('click', () => {
     el('milestones-body').innerHTML = '';
-    addRow({ milestone: '50% advance along with Purchase Order', trigger_event: 'PO release', percent: 50, basis: 'grand_total', due_offset_days: 0 });
-    addRow({ milestone: '50% against Proforma Invoice before dispatch', trigger_event: 'Proforma invoice', percent: 50, basis: 'grand_total', due_offset_days: 10 });
+    addRow({ milestone: '50% advance on basic along with Purchase Order', trigger_event: 'PO release', percent: 50, basis: 'basic', due_offset_days: 0 });
+    addRow({ milestone: '50% balance on basic against Proforma Invoice', trigger_event: 'Proforma invoice', percent: 50, basis: 'basic', due_offset_days: 10 });
+    addRow({ milestone: 'GST on the full amount', trigger_event: 'With final payment', percent: 100, basis: 'gst', due_offset_days: 10 });
+    recalculate();
   });
+
+  el('milestones-body')?.addEventListener('change', (event) => {
+    const firstRow = el('milestones-body').querySelector('[data-milestone]');
+    if (event.target.name !== 'basis' || event.target.closest('[data-milestone]') !== firstRow || event.target.value !== 'basic') return;
+    ensureGstMilestone();
+  });
+
+  const initialRows = [...el('milestones-body').querySelectorAll('[data-milestone]')];
+  if (initialRows[0]?.querySelector('[name=basis]').value === 'basic') ensureGstMilestone();
+
+  recalculate();
 
   el('save-milestones')?.addEventListener('click', async () => {
     const milestones = [...view().querySelectorAll('[data-milestone]')].map((tr, index) => ({

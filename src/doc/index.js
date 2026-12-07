@@ -62,7 +62,7 @@ function headerFor(note, { includeLogo = false } = {}) {
   return new Header({
     children: [
       logo
-        ? para([logo], { align: AlignmentType.RIGHT, after: 0 })
+        ? para([logo], { align: AlignmentType.RIGHT, after: 7.5 })
         : para(`Approval Note ${note.note_no || ''}`, { size: 8, color: COLOURS.MUTED, align: AlignmentType.RIGHT, after: 0 }),
     ],
   });

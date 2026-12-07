@@ -1,15 +1,21 @@
 import express from 'express';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { one, many, query, tx } from '../db.js';
 import { wrap, httpError, requireAuth, requireRole, audit, upload, storedPath } from '../middleware.js';
 import { loadNote } from '../notes-repo.js';
 import { extractFromFiles } from '../extract/index.js';
+import { applyLearnedConfidence, getLatestExtractionLearningReport } from '../extraction-learning.js';
 import { num, round2, panFromGstin, stateCodeFromGstin, isValidGstin } from '../domain.js';
 
 const router = express.Router();
 
 router.use(requireAuth);
+
+router.get('/extraction-learning/report', requireRole('admin'), wrap(async (req, res) => {
+  res.json({ latest: await getLatestExtractionLearningReport() });
+}));
 
 async function requireNote(id) {
   const note = await loadNote(Number(id));
@@ -84,6 +90,7 @@ router.post('/notes/:id/quotations', upload.array('files', 12), wrap(async (req,
         needsManualEntry: true,
       };
     }
+    extraction = await applyLearnedConfidence(extraction);
   }
 
   const fields = extraction?.fields || {};
@@ -132,9 +139,9 @@ router.post('/notes/:id/quotations', upload.array('files', 12), wrap(async (req,
           advance_percent, credit_days, retention_percent, retention_release_days, payment_terms_text,
           discount_amount, freight_amount, other_charges, gst_rate, quoted_basic, quoted_total,
           warranty_text, remarks, source, extraction_status, extraction_confidence,
-          extraction_method, extraction_notes, extraction_raw)
+          extraction_method, extraction_notes, extraction_raw, gst_treatment)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
-               $25,$26,$27,$28,$29,$30,$31,$32,$33)
+               $25,$26,$27,$28,$29,$30,$31,$32,$33,$34)
        RETURNING *`,
       [noteId, null, vendorSourceId, vendorName, vendorGstin, vendorPan, body.vendor_city || fields.vendor_city || null, position,
         pick('quotation_ref'), pick('quotation_date'),
@@ -157,7 +164,8 @@ router.post('/notes/:id/quotations', upload.array('files', 12), wrap(async (req,
         extraction?.confidence ?? null,
         extraction?.method || null,
         extraction?.warnings?.length ? extraction.warnings.join('\n') : null,
-        extraction ? JSON.stringify({ fields: extraction.fields, items: extraction.items, warnings: extraction.warnings }) : null],
+        extraction ? JSON.stringify({ fields: extraction.fields, items: extraction.items, warnings: extraction.warnings }) : null,
+        ['included', 'exclusive', 'unknown'].includes(pick('gst_treatment')) ? pick('gst_treatment') : 'unknown'],
     );
 
     for (const [index, item] of (extraction?.items || []).entries()) {
@@ -284,9 +292,9 @@ router.post('/quotations/:id/revise', upload.array('files', 12), wrap(async (req
           discount_amount, freight_amount, other_charges, gst_rate, quoted_basic, quoted_total,
           warranty_text, remarks, source, extraction_status, extraction_confidence,
           extraction_method, extraction_notes, extraction_raw,
-          version_no, supersedes_id, revision_note, received_on)
+          version_no, supersedes_id, revision_note, received_on, gst_treatment)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
-               $25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37)
+               $25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38)
        RETURNING *`,
       [previous.note_id, previous.vendor_id, previous.vendor_source_id,
         body.vendor_name?.trim() || previous.vendor_name,
@@ -320,7 +328,8 @@ router.post('/quotations/:id/revise', upload.array('files', 12), wrap(async (req
         extraction ? JSON.stringify({ fields: extraction.fields, items: extraction.items, warnings: extraction.warnings }) : null,
         (previous.version_no || 1) + 1, previousId,
         body.revision_note?.trim() || null,
-        body.received_on || null],
+        body.received_on || null,
+        ['included', 'exclusive', 'unknown'].includes(pick('gst_treatment')) ? pick('gst_treatment') : previous.gst_treatment || 'unknown'],
     );
 
     const sourceItems = (extraction?.items?.length ? extraction.items : previousItems);
@@ -453,6 +462,7 @@ router.post('/quotations/:id/reextract', wrap(async (req, res) => {
   if (!extraction.ok) {
     throw httpError(422, `${extraction.warnings?.[0] || 'The attachment could not be read.'} The saved quotation was left unchanged.`);
   }
+  extraction = await applyLearnedConfidence(extraction);
 
   await tx(async () => {
     if (req.body?.replace_items !== false && extraction.items?.length) {
@@ -476,13 +486,14 @@ router.post('/quotations/:id/reextract', wrap(async (req, res) => {
          vendor_name = CASE WHEN vendor_source_id IS NULL THEN COALESCE($1, vendor_name) ELSE vendor_name END,
          vendor_gstin = CASE WHEN vendor_source_id IS NULL THEN COALESCE($2, vendor_gstin) ELSE vendor_gstin END,
          vendor_pan = CASE WHEN vendor_source_id IS NULL THEN COALESCE($3, vendor_pan) ELSE vendor_pan END,
+         vendor_city = COALESCE($24, vendor_city),
          quotation_ref = COALESCE($4, quotation_ref), quotation_date = COALESCE($5, quotation_date),
          validity_days = COALESCE($6, validity_days), delivery_days = COALESCE($7, delivery_days),
          delivery_text = COALESCE($8, delivery_text), delivery_basis = COALESCE($9, delivery_basis),
          advance_percent = COALESCE($10, advance_percent), credit_days = COALESCE($11, credit_days),
          retention_percent = COALESCE($12, retention_percent), payment_terms_text = COALESCE($13, payment_terms_text),
          gst_rate = COALESCE($14, gst_rate), quoted_basic = COALESCE($15, quoted_basic),
-         quoted_total = COALESCE($16, quoted_total),
+         quoted_total = COALESCE($16, quoted_total), gst_treatment = COALESCE($23, gst_treatment),
          source = $17, extraction_status = 'extracted', extraction_confidence = $18,
          extraction_method = $19, extraction_notes = $20, extraction_raw = $21,
          reviewed_by = NULL, reviewed_at = NULL, updated_at = now()
@@ -498,7 +509,9 @@ router.post('/quotations/:id/reextract', wrap(async (req, res) => {
         extraction.source, extraction.confidence, extraction.method,
         extraction.warnings?.join('\n') || null,
         JSON.stringify({ fields: extraction.fields, items: extraction.items, warnings: extraction.warnings }),
-        id],
+        id,
+        ['included', 'exclusive', 'unknown'].includes(extraction.fields?.gst_treatment) ? extraction.fields.gst_treatment : null,
+        extraction.fields?.vendor_city || null],
     );
   });
 
@@ -556,6 +569,12 @@ router.patch('/quotations/:id', wrap(async (req, res) => {
       const value = b[key] === '' || b[key] === null ? null : num(b[key]);
       set(key, key === 'retention_release_days' && value !== null ? Math.max(0, value) : value);
     }
+  }
+  if (b.gst_treatment !== undefined) {
+    if (!['included', 'exclusive', 'unknown'].includes(b.gst_treatment)) {
+      throw httpError(400, 'GST treatment must be included, exclusive or unclear.');
+    }
+    set('gst_treatment', b.gst_treatment);
   }
 
   if (b.vendor_name !== undefined || b.vendor_source_id !== undefined) {
@@ -682,6 +701,68 @@ router.post('/quotations/:id/confirm', wrap(async (req, res) => {
     throw httpError(400, 'Enter line items, the quoted basic value, or the quoted total before confirming.');
   }
 
+  await tx(async () => {
+  // Capture the machine proposal alongside the values the reviewer accepted.
+  // These examples feed correction reports and bounded confidence calibration.
+  if (quotation.extraction_raw && quotation.source !== 'manual') {
+    const extracted = quotation.extraction_raw;
+    const proposedFields = extracted.fields || {};
+    const acceptedFields = {
+      vendor_name: quotation.vendor_name, vendor_city: quotation.vendor_city, vendor_gstin: quotation.vendor_gstin,
+      vendor_pan: quotation.vendor_pan, quotation_ref: quotation.quotation_ref,
+      quotation_date: quotation.quotation_date, validity_days: quotation.validity_days,
+      delivery_days: quotation.delivery_days, delivery_text: quotation.delivery_text,
+      delivery_basis: quotation.delivery_basis, advance_percent: quotation.advance_percent,
+      credit_days: quotation.credit_days, retention_percent: quotation.retention_percent,
+      retention_release_days: quotation.retention_release_days,
+      payment_terms_text: quotation.payment_terms_text, gst_rate: quotation.gst_rate,
+      discount_amount: quotation.discount_amount, freight_amount: quotation.freight_amount,
+      other_charges: quotation.other_charges, gst_treatment: quotation.gst_treatment, warranty_text: quotation.warranty_text,
+      quoted_basic: quotation.quoted_basic, quoted_total: quotation.quoted_total,
+    };
+    const numericFields = new Set(['validity_days', 'delivery_days', 'advance_percent', 'credit_days',
+      'retention_percent', 'retention_release_days', 'gst_rate', 'discount_amount', 'freight_amount',
+      'other_charges', 'quoted_basic', 'quoted_total']);
+    const defaultsToZero = new Set(['discount_amount', 'freight_amount', 'other_charges']);
+    const linkedVendorFields = new Set(['vendor_name', 'vendor_gstin', 'vendor_pan']);
+    const changedFields = Object.keys(acceptedFields).filter((key) => {
+      if (!Object.prototype.hasOwnProperty.call(proposedFields, key)) return false;
+      if (quotation.vendor_source_id && linkedVendorFields.has(key)) return false;
+      const a = proposedFields[key] ?? (defaultsToZero.has(key) ? 0 : null);
+      const b = acceptedFields[key] ?? null;
+      if (numericFields.has(key) && a !== null && b !== null && Number.isFinite(Number(a)) && Number.isFinite(Number(b))) {
+        return Number(a) !== Number(b);
+      }
+      return String(a ?? '').trim() !== String(b ?? '').trim();
+    });
+    const normalizeFeedbackItems = (rows) => rows.map(({ description, specification, part_no, hsn_sac, quantity, unit, rate, amount, gst_rate, is_optional, not_quoted }) => ({
+      description: String(description || '').trim(), specification: String(specification || '').trim(),
+      part_no: String(part_no || '').trim(), hsn_sac: String(hsn_sac || '').trim(),
+      quantity: Number(quantity ?? 1), unit: String(unit || 'Nos').trim(),
+      rate: Number(rate ?? 0), amount: amount === null || amount === undefined || amount === '' ? null : Number(amount),
+      gst_rate: gst_rate === null || gst_rate === undefined || gst_rate === '' ? null : Number(gst_rate),
+      is_optional: Boolean(is_optional), not_quoted: Boolean(not_quoted),
+    }));
+    const proposedItems = normalizeFeedbackItems(extracted.items || []);
+    const acceptedItems = normalizeFeedbackItems(items);
+    if (JSON.stringify(proposedItems) !== JSON.stringify(acceptedItems)) changedFields.push('items');
+    const extractionMethod = quotation.extraction_method || quotation.source;
+    const extractionFingerprint = createHash('sha256')
+      .update(JSON.stringify({ method: extractionMethod, source: quotation.source, fields: proposedFields, items: proposedItems }))
+      .digest('hex');
+    await query(
+      `INSERT INTO quotation_extraction_feedback
+        (quotation_id, extraction_method, extraction_source, extraction_confidence, extraction_fingerprint, extracted, corrected, changed_fields)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (quotation_id, extraction_fingerprint) DO UPDATE SET
+         extraction_confidence=EXCLUDED.extraction_confidence,
+         corrected=EXCLUDED.corrected, changed_fields=EXCLUDED.changed_fields, captured_at=now()`,
+      [id, extractionMethod, quotation.source, quotation.extraction_confidence, extractionFingerprint,
+        JSON.stringify({ fields: proposedFields, items: proposedItems }),
+        JSON.stringify({ fields: acceptedFields, items: acceptedItems }), changedFields],
+    );
+  }
+
   await query(
     `UPDATE quotations
         SET extraction_status = 'reviewed', reviewed_by = $1, reviewed_at = now(), updated_at = now()
@@ -690,6 +771,7 @@ router.post('/quotations/:id/confirm', wrap(async (req, res) => {
   );
 
   await query('UPDATE quotation_items SET needs_review = FALSE WHERE quotation_id = $1', [id]);
+  });
 
   await audit(req, {
     noteId: quotation.note_id, action: 'quotation_confirmed', entity: 'quotation', entityId: id,

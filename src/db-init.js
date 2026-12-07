@@ -26,6 +26,7 @@ function safeDatabaseTarget(connectionString) {
 
 const TABLES = [
   'app_sessions',
+  'extraction_learning_runs', 'extraction_learning_weights', 'quotation_extraction_feedback',
   'vendor_reviews',
   'source_vendors', 'source_requisition_items', 'source_requisitions', 'source_sites', 'source_projects',
   'audit_log', 'workflow_comment_history', 'note_edit_requests', 'workflow_steps', 'accounts_review', 'payment_milestones',
@@ -81,6 +82,9 @@ async function createSchema() {
   const sql = await fs.readFile(path.join(__dirname, 'schema.sql'), 'utf8');
   console.log('Creating schema…');
   await query(sql);
+  await query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS gst_treatment TEXT NOT NULL DEFAULT 'unknown'`);
+  await query(`ALTER TABLE quotations DROP CONSTRAINT IF EXISTS quotations_gst_treatment_check`);
+  await query(`ALTER TABLE quotations ADD CONSTRAINT quotations_gst_treatment_check CHECK (gst_treatment IN ('included','exclusive','unknown'))`);
   console.log('Schema is in place.');
 }
 

@@ -300,8 +300,11 @@ export async function loadNote(noteId, { includeFiles = true, includeSensitiveVe
 
   const schedule = schedulePayments(milestones, {
     basic: totals.basic,
+    gstTotal: totals.gstTotal,
     grandTotal: totals.grandTotal,
     netPayable: deductions.netPayable,
+    tdsAmount: deductions.tds.amount,
+    tcsAmount: deductions.tcs.amount,
   });
 
   // Each earlier version is priced the same way as the live one, so the

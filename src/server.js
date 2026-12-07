@@ -14,6 +14,7 @@ import quotationRoutes from './routes/quotations.js';
 import accountsRoutes from './routes/accounts.js';
 import documentRoutes from './routes/documents.js';
 import integrationRoutes from './routes/integrations.js';
+import { startMonthlyLearningScheduler } from './extraction-learning.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -100,6 +101,8 @@ app.use(errorHandler);
 const server = app.listen(PORT, HOST, () => {
   const address = HOST === '0.0.0.0' ? `all network interfaces on port ${PORT}` : `http://${HOST}:${PORT}`;
   console.log(`Approval Note Generator v0.2 listening on ${address}`);
+  startMonthlyLearningScheduler();
+  console.log('Quotation learning is scheduled for the first Saturday monthly at 12:00 a.m. IST.');
   healthCheck().then((db) => {
     if (db.ok) console.log(`Database connected: ${db.database}`);
     else console.error(`Database is not reachable: ${db.error}\nCheck APPNOTE_DB_URL and PostgreSQL availability. To create missing AppNote tables, run "npm run db:init"; do not use "npm run db:reset" on a database that contains data.`);

@@ -36,6 +36,7 @@ export function quotationCost(quotation, { interState = false, includeOptional =
     && (num(item.amount, 0) !== 0 || num(item.rate, 0) !== 0));
   const hasQuotedBasic = quotation.quoted_basic !== null && quotation.quoted_basic !== undefined && quotation.quoted_basic !== '';
   const hasQuotedTotal = quotation.quoted_total !== null && quotation.quoted_total !== undefined && quotation.quoted_total !== '';
+  const gstTreatment = ['included', 'exclusive'].includes(quotation.gst_treatment) ? quotation.gst_treatment : 'unknown';
   const headerGstRate = quotation.gst_rate !== null && quotation.gst_rate !== undefined && quotation.gst_rate !== ''
     ? num(quotation.gst_rate) : null;
   let itemsTotal = 0;
@@ -129,11 +130,24 @@ export function quotationCost(quotation, { interState = false, includeOptional =
   // A total that includes only optional lines cannot stand in for the
   // comparable required scope. Ask for a required-line value or quoted basic.
   const calculatedLanded = hasLineBreakdown ? round2(taxable + gstAmount) : null;
+  if (gstTreatment === 'exclusive' && gstRate === null) {
+    gstRate = 18;
+    gstRateAssumed = true;
+    gstRateLabel = '18% assumed';
+  }
   // Honor a printed grand total when it reconciles with the line calculation;
   // this keeps a GST-inclusive quotation total from being taxed a second time.
-  const useQuotedTotal = !hasOptionalOnlyPricing && quotedTotal !== null
-    && (!hasPricedLines || (calculatedLanded !== null && moneyMatches(quotedTotal, calculatedLanded)));
-  const invalidPrice = useQuotedTotal ? quotedTotal < 0 : (hasLineBreakdown && taxable < 0);
+  const useQuotedTotalAsIncluded = !hasOptionalOnlyPricing && quotedTotal !== null
+    && (gstTreatment === 'included' || gstTreatment === 'unknown');
+  const exclusiveBase = gstTreatment === 'exclusive'
+    ? (hasLineBreakdown ? taxable : quotedTotal) : null;
+  const exclusiveGst = gstTreatment === 'exclusive' && exclusiveBase !== null
+    ? (hasLineBreakdown && gstAmount !== null ? gstAmount : gstSplit(exclusiveBase, gstRate ?? 18, { interState }).total) : null;
+  const exclusiveLanded = gstTreatment === 'exclusive' && exclusiveBase !== null
+    ? round2(exclusiveBase + (exclusiveGst ?? 0)) : null;
+  const useQuotedTotal = useQuotedTotalAsIncluded;
+  const invalidPrice = useQuotedTotal ? quotedTotal < 0
+    : (gstTreatment === 'exclusive' && exclusiveBase !== null ? exclusiveBase < 0 : (hasLineBreakdown && taxable < 0));
 
   return {
     itemsTotal,
@@ -147,9 +161,11 @@ export function quotationCost(quotation, { interState = false, includeOptional =
     gstRateAssumed,
     gstRateLabel,
     mixedItemGstRates,
-    gstAmount,
+    gstAmount: exclusiveGst ?? gstAmount,
+    gstTreatment,
+    gstTreatmentUnclear: gstTreatment === 'unknown' && quotedTotal !== null,
     lineAmountsIncludeGst,
-    landed: useQuotedTotal ? quotedTotal : (calculatedLanded ?? 0),
+    landed: useQuotedTotal ? quotedTotal : (exclusiveLanded ?? calculatedLanded ?? (quotedTotal ?? 0)),
     calculatedLanded,
     lineCount: items.length,
     hasComparableValue: !invalidPrice && (hasPricedLines || hasQuotedBasic || (quotedTotal !== null && !hasOptionalOnlyPricing)),
@@ -466,6 +482,14 @@ export function buildComparison({
     });
   }
 
+  const unclearGst = rows.filter((r) => r.cost.gstTreatmentUnclear && r.cost.hasComparableValue);
+  if (unclearGst.length) {
+    flags.push({
+      level: 'advisory',
+      message: `GST treatment is unclear for ${unclearGst.map((r) => r.vendor_name).join(', ')}. The comparison treats a printed total without a clear tax basis as GST-inclusive to prevent charging GST twice; verify the quotation and mark it exclusive if GST is extra.`,
+    });
+  }
+
   const optionalOnlyPrice = rows.filter((r) => r.cost.hasOptionalOnlyPricing && !r.cost.hasComparableValue);
   if (optionalOnlyPrice.length) {
     flags.push({
@@ -482,12 +506,13 @@ export function buildComparison({
     });
   }
 
-  const totalMismatch = rows.filter((r) => r.cost.calculatedLanded !== null && r.quoted_total !== null
+  const totalMismatch = rows.filter((r) => r.cost.gstTreatment !== 'exclusive'
+    && r.cost.calculatedLanded !== null && r.quoted_total !== null
     && Math.abs(r.quoted_total - r.cost.calculatedLanded) > 1);
   if (totalMismatch.length) {
     flags.push({
       level: 'advisory',
-      message: `The line-based landed calculation differs from the printed quotation total by more than ₹1 for ${totalMismatch.map((r) => `${r.vendor_name} (printed ₹${r.quoted_total.toFixed(2)}, calculated ₹${r.cost.calculatedLanded.toFixed(2)})`).join('; ')}. The comparison uses the line-based calculation in these cases; check the extracted line amounts, tax, freight, discount and scope.`,
+      message: `The line-based calculation differs from the printed quotation total by more than ₹1 for ${totalMismatch.map((r) => `${r.vendor_name} (printed ₹${r.quoted_total.toFixed(2)}, calculated ₹${r.cost.calculatedLanded.toFixed(2)})`).join('; ')}. The comparison follows the recorded GST basis; check the extracted line amounts, tax, freight, discount and scope.`,
     });
   }
 
@@ -499,7 +524,8 @@ export function buildComparison({
     });
   }
 
-  const gstAssumed = rows.filter((r) => r.cost.hasBreakdown && r.cost.gstRateAssumed && !r.cost.mixedItemGstRates);
+  const gstAssumed = rows.filter((r) => (r.cost.hasBreakdown || r.cost.gstTreatment === 'exclusive')
+    && r.cost.gstRateAssumed && !r.cost.mixedItemGstRates);
   if (gstAssumed.length) {
     flags.push({
       level: 'advisory',

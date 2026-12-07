@@ -57,7 +57,7 @@ export async function extractFromFiles(files, { mode = EXTRACTION_MODE, escalate
 
   // --- Hosted AI reader, with fallback --------------------------------------
   if (mode === 'ai') {
-    const outcome = await readWithAiService(files, { confidenceFloor: CONFIDENCE_FLOOR });
+    const outcome = await readWithAiService(files, { confidenceFloor: CONFIDENCE_FLOOR, waitForQueue: true });
     if (outcome.result) return outcome.result;
 
     // Log only the failure code; document content, values and keys stay private.

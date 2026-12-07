@@ -321,17 +321,25 @@ export function computeDeductions({
  * Turns the milestone definitions into money, and reports whether they
  * reconcile against the payable value.
  */
-export function schedulePayments(milestones = [], { basic = 0, grandTotal = 0, netPayable = null } = {}) {
+export function schedulePayments(milestones = [], {
+  basic = 0, gstTotal = 0, grandTotal = 0, netPayable = null, tdsAmount = 0, tcsAmount = 0,
+} = {}) {
   const target = netPayable !== null && netPayable !== undefined ? round2(netPayable) : round2(grandTotal);
 
-  const rows = milestones.map((m, index) => {
-    const basisValue = m.basis === 'basic' ? num(basic) : num(grandTotal);
+  let precedingGross = 0;
+  const grossRows = milestones.map((m, index) => {
+    const basisValue = m.basis === 'basic' ? num(basic)
+      : m.basis === 'gst' ? num(gstTotal)
+        : m.basis === 'balance_gst' ? round2(num(grandTotal) - precedingGross) : num(grandTotal);
     let amount;
     if (m.fixed_amount !== null && m.fixed_amount !== undefined && m.fixed_amount !== '') {
       amount = round2(m.fixed_amount);
+    } else if (m.basis === 'balance_gst') {
+      amount = basisValue;
     } else {
       amount = round2(basisValue * num(m.percent, 0) / 100);
     }
+    precedingGross = round2(precedingGross + amount);
     return {
       line_no: m.line_no ?? index + 1,
       milestone: m.milestone,
@@ -341,11 +349,18 @@ export function schedulePayments(milestones = [], { basic = 0, grandTotal = 0, n
       percent: m.percent !== null && m.percent !== undefined ? num(m.percent) : null,
       basis: m.basis || 'grand_total',
       is_retention: Boolean(m.is_retention),
-      amount,
+      grossAmount: amount,
       remarks: m.remarks || null,
     };
   });
 
+  const grossScheduled = round2(grossRows.reduce((s, r) => s + r.grossAmount, 0));
+  const rows = grossRows.map((row) => {
+    const share = num(grandTotal) > 0 ? row.grossAmount / num(grandTotal) : 0;
+    const tds = round2(num(tdsAmount) * share);
+    const tcs = round2(num(tcsAmount) * share);
+    return { ...row, tdsAmount: tds, tcsAmount: tcs, amount: round2(row.grossAmount - tds + tcs) };
+  });
   const scheduled = round2(rows.reduce((s, r) => s + r.amount, 0));
   const difference = round2(target - scheduled);
   const retention = round2(rows.filter((r) => r.is_retention).reduce((s, r) => s + r.amount, 0));
@@ -355,7 +370,7 @@ export function schedulePayments(milestones = [], { basic = 0, grandTotal = 0, n
     warnings.push(`The payment schedule totals ${scheduled.toFixed(2)} against a payable value of ${target.toFixed(2)}, a difference of ${difference.toFixed(2)}.`);
   }
 
-  return { rows, scheduled, target, difference, retention, reconciles: Math.abs(difference) <= 1, warnings };
+  return { rows, grossScheduled, scheduled, target, difference, retention, reconciles: Math.abs(difference) <= 1, warnings };
 }
 
 export const TAX_DISCLAIMER =

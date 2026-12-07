@@ -99,6 +99,7 @@ export function mapResponse(body, { companyName = '', confidenceFloor = 45 } = {
 
   const f = {
     vendor_name: textOrNull(val(q.vendor.name)),
+    vendor_city: textOrNull(val(q.vendor.city)),
     vendor_gstin: textOrNull(val(q.vendor.gstin)),
     vendor_pan: textOrNull(val(q.vendor.pan)),
     quotation_ref: textOrNull(val(q.reference)),
@@ -116,6 +117,8 @@ export function mapResponse(body, { companyName = '', confidenceFloor = 45 } = {
     freight_amount: numOrNull(val(q.commercials.freight_amount)),
     other_charges: numOrNull(val(q.commercials.other_charges)),
     gst_rate: numOrNull(val(q.tax.gst_rate)),
+    gst_treatment: ['included', 'exclusive', 'unknown'].includes(val(q.tax.gst_treatment))
+      ? val(q.tax.gst_treatment) : 'unknown',
     quoted_basic: numOrNull(val(q.commercials.quoted_basic)),
     quoted_total: numOrNull(val(q.commercials.quoted_total)),
     warranty_text: textOrNull(val(q.warranty_text)),
@@ -208,7 +211,7 @@ export function mapResponse(body, { companyName = '', confidenceFloor = 45 } = {
   note('quoted_total', q.commercials.quoted_total); note('warranty_text', q.warranty_text);
   const itemEvidence = q.line_items.map((item) => {
     const out = {};
-    for (const key of ['description', 'quantity', 'rate', 'amount']) {
+    for (const key of ['description', 'quantity', 'rate', 'amount', 'hsn_sac']) {
       const field = item[key];
       if (field && field.value !== null && field.evidence) out[key] = { page: field.evidence.page, snippet: field.evidence.snippet };
     }
@@ -232,7 +235,7 @@ export function mapResponse(body, { companyName = '', confidenceFloor = 45 } = {
   return {
     ok: true,
     source: 'ai',
-    method: `Hosted AI reader (${body.model?.name || 'model'}, from ${source})`,
+    method: `Hosted AI reader (${body.model?.name || 'model'}, prompt ${body.model?.prompt_version || 'unversioned'}, from ${source})`,
     confidence,
     fields,
     items,

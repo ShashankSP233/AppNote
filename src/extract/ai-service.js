@@ -26,13 +26,15 @@ export class AiServiceError extends Error {
 export function readConfig(env = process.env) {
   const url = String(env.EXTRACTION_SERVICE_URL || '').trim().replace(/\/+$/, '');
   const apiKey = String(env.EXTRACTION_SERVICE_KEY || '').trim();
-  const timeoutMs = Number(env.EXTRACTION_SERVICE_TIMEOUT_MS || 330000);
+  // Allow one maximum-length docAI job ahead (300s) and one extraction (300s),
+  // with a small transport margin. Busy responses are retried inside this budget.
+  const timeoutMs = Number(env.EXTRACTION_SERVICE_TIMEOUT_MS || 660000);
   const concurrency = Math.max(1, Number(env.EXTRACTION_SERVICE_CONCURRENCY || 1));
   const fallback = String(env.EXTRACTION_SERVICE_FALLBACK || 'local').toLowerCase() === 'manual' ? 'manual' : 'local';
   return {
     url,
     apiKey,
-    timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 330000,
+    timeoutMs: Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 660000,
     concurrency,
     fallback,
     buyerHint: String(env.COMPANY_NAME || '').trim().slice(0, 200),
@@ -56,13 +58,20 @@ function limiter(limit) {
   if (!queues.has(limit)) queues.set(limit, { active: 0, waiting: [] });
   const state = queues.get(limit);
   return async (task) => {
-    if (state.active >= limit) await new Promise((resolve) => state.waiting.push(resolve));
-    state.active += 1;
+    await new Promise((resolve) => {
+      if (state.active < limit) {
+        state.active += 1;
+        resolve();
+      } else {
+        state.waiting.push(resolve);
+      }
+    });
     try {
       return await task();
     } finally {
-      state.active -= 1;
-      state.waiting.shift()?.();
+      const next = state.waiting.shift();
+      if (next) next(); // Transfer the occupied slot directly to the next waiter.
+      else state.active -= 1;
     }
   };
 }
@@ -100,49 +109,74 @@ const MIME_EXT = { 'application/pdf': 'pdf', 'image/png': 'png', 'image/jpeg': '
  * Sends one document and returns the validated service response.
  * @param {{buffer: Buffer, mimeType?: string}} file
  */
-export async function extractWithService(file, { env = process.env, mode } = {}) {
+export async function extractWithService(file, { env = process.env, mode, waitForQueue = false } = {}) {
   const config = readConfig(env);
   assertConfigured(config);
 
   return limiter(config.concurrency)(async () => {
     const ext = MIME_EXT[file.mimeType] || 'bin';
-    const form = new FormData();
-    // A neutral filename: the original name can contain business information.
-    form.append('file', new Blob([file.buffer], { type: file.mimeType || 'application/octet-stream' }), `document.${ext}`);
-    if (mode) form.append('mode', mode);
-    if (config.buyerHint) form.append('buyer_hint', config.buyerHint);
-
-    let response;
-    try {
-      response = await fetch(`${config.url}${API_PATH}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${config.apiKey}`, Accept: 'application/json' },
-        body: form,
-        signal: AbortSignal.timeout(config.timeoutMs),
-      });
-    } catch (error) {
-      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-        throw new AiServiceError('timeout', `The AI reader did not answer within ${Math.round(config.timeoutMs / 1000)} seconds.`);
+    const deadline = Date.now() + config.timeoutMs;
+    const startedAt = Date.now();
+    let waitedMs = 0;
+    while (true) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        const waitedSeconds = Math.round((Date.now() - startedAt) / 1000);
+        throw new AiServiceError('busy', `${FRIENDLY.busy} Waited ${waitedSeconds} seconds.`, { status: 429, serviceCode: 'busy' });
       }
-      throw new AiServiceError('unreachable', 'The AI reader could not be reached. Check that the service is running and EXTRACTION_SERVICE_URL is correct.');
-    }
+      const form = new FormData();
+      // A neutral filename: the original name can contain business information.
+      form.append('file', new Blob([file.buffer], { type: file.mimeType || 'application/octet-stream' }), `document.${ext}`);
+      if (mode) form.append('mode', mode);
+      if (config.buyerHint) form.append('buyer_hint', config.buyerHint);
 
-    let body = null;
-    try {
-      body = await response.json();
-    } catch {
-      body = null;
-    }
+      let response;
+      try {
+        response = await fetch(`${config.url}${API_PATH}`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${config.apiKey}`, Accept: 'application/json' },
+          body: form,
+          signal: AbortSignal.timeout(Math.max(1, remainingMs)),
+        });
+      } catch (error) {
+        if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+          throw new AiServiceError('timeout', `The AI reader did not answer within ${Math.round(config.timeoutMs / 1000)} seconds.`);
+        }
+        throw new AiServiceError('unreachable', 'The AI reader could not be reached. Check that the service is running and EXTRACTION_SERVICE_URL is correct.');
+      }
 
-    if (!response.ok) {
+      let body = null;
+      try {
+        body = await response.json();
+      } catch {
+        body = null;
+      }
+
       const serviceCode = body?.error?.code || null;
-      throw new AiServiceError(
-        classify(serviceCode, response.status),
-        FRIENDLY[serviceCode] || `The AI reader returned an error (HTTP ${response.status}).`,
-        { status: response.status, serviceCode },
-      );
+      if (response.status === 429 && serviceCode === 'busy') {
+        if (!waitForQueue) {
+          throw new AiServiceError('busy', FRIENDLY.busy, { status: 429, serviceCode: 'busy' });
+        }
+        waitedMs = Date.now() - startedAt;
+        const retrySeconds = Number(response.headers.get('Retry-After'));
+        const delayMs = Number.isFinite(retrySeconds) && retrySeconds > 0
+          ? Math.min(30000, retrySeconds * 1000) : 3000;
+        if (deadline - Date.now() <= delayMs) {
+          throw new AiServiceError('busy', `${FRIENDLY.busy} Waited ${Math.round(waitedMs / 1000)} seconds.`, { status: 429, serviceCode: 'busy' });
+        }
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
+
+      if (!response.ok) {
+        throw new AiServiceError(
+          classify(serviceCode, response.status),
+          FRIENDLY[serviceCode] || `The AI reader returned an error (HTTP ${response.status}).`,
+          { status: response.status, serviceCode },
+        );
+      }
+      return validateResponse(body);
     }
-    return validateResponse(body);
   });
 }
 
@@ -157,10 +191,10 @@ export function validateResponse(body) {
   if (!q || typeof q !== 'object') throw bad('no quotation');
 
   const sections = {
-    vendor: ['name', 'gstin', 'pan'],
+    vendor: ['name', 'city', 'gstin', 'pan'],
     delivery: ['days', 'text', 'basis'],
     payment: ['advance_percent', 'credit_days', 'retention_percent', 'retention_release_days', 'terms_text'],
-    tax: ['gst_rate', 'cgst_rate', 'sgst_rate', 'igst_rate', 'gst_amount'],
+    tax: ['gst_rate', 'cgst_rate', 'sgst_rate', 'igst_rate', 'gst_amount', 'gst_treatment'],
     commercials: ['currency', 'discount_amount', 'freight_amount', 'other_charges', 'quoted_basic', 'quoted_total'],
   };
   for (const [section, keys] of Object.entries(sections)) {
@@ -186,7 +220,8 @@ export async function serviceHealth({ env = process.env, timeoutMs = 5000 } = {}
   try {
     const response = await fetch(`${config.url}${HEALTH_PATH}`, { signal: AbortSignal.timeout(timeoutMs) });
     const body = await response.json().catch(() => ({}));
-    return { configured: true, ok: response.ok, status: body.status || null, model: body.ollama?.model || null };
+    return { configured: true, ok: response.ok, status: body.status || null,
+      model: body.ollama?.model || null, promptVersion: body.ollama?.prompt_version || null };
   } catch {
     return { configured: true, ok: false, status: 'unreachable' };
   }

@@ -215,6 +215,8 @@ CREATE TABLE IF NOT EXISTS quotations (
   gst_rate            NUMERIC(6,2),
   quoted_basic        NUMERIC(16,2),   -- as printed on the quotation
   quoted_total        NUMERIC(16,2),   -- as printed on the quotation
+  gst_treatment       TEXT NOT NULL DEFAULT 'unknown'
+                      CHECK (gst_treatment IN ('included','exclusive','unknown')),
   warranty_text       TEXT,
   remarks             TEXT,
 
@@ -313,6 +315,42 @@ CREATE TABLE IF NOT EXISTS quotation_items (
 );
 
 CREATE INDEX IF NOT EXISTS idx_quot_items_quotation ON quotation_items(quotation_id);
+
+-- Append-only evidence for automatic extraction learning and its change log.
+CREATE TABLE IF NOT EXISTS quotation_extraction_feedback (
+  id BIGSERIAL PRIMARY KEY,
+  quotation_id INTEGER NOT NULL REFERENCES quotations(id) ON DELETE CASCADE,
+  extraction_method TEXT,
+  extraction_source TEXT,
+  extraction_confidence INTEGER,
+  extraction_fingerprint TEXT,
+  extracted JSONB NOT NULL,
+  corrected JSONB NOT NULL,
+  changed_fields TEXT[] NOT NULL DEFAULT '{}',
+  captured_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE quotation_extraction_feedback ADD COLUMN IF NOT EXISTS extraction_confidence INTEGER;
+ALTER TABLE quotation_extraction_feedback ADD COLUMN IF NOT EXISTS extraction_fingerprint TEXT;
+UPDATE quotation_extraction_feedback SET extraction_fingerprint = md5(extracted::text || COALESCE(extraction_method, ''))
+ WHERE extraction_fingerprint IS NULL;
+ALTER TABLE quotation_extraction_feedback ALTER COLUMN extraction_fingerprint SET NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_quotation_feedback_attempt
+  ON quotation_extraction_feedback(quotation_id, extraction_fingerprint);
+CREATE INDEX IF NOT EXISTS idx_quotation_feedback_captured ON quotation_extraction_feedback(captured_at);
+CREATE TABLE IF NOT EXISTS extraction_learning_weights (
+  extraction_source TEXT PRIMARY KEY,
+  confidence_adjustment INTEGER NOT NULL DEFAULT 0 CHECK (confidence_adjustment BETWEEN -20 AND 10),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS extraction_learning_runs (
+  id BIGSERIAL PRIMARY KEY,
+  run_type TEXT NOT NULL CHECK (run_type IN ('monthly','manual')),
+  findings JSONB NOT NULL,
+  intended_improvement TEXT NOT NULL,
+  changes_applied JSONB NOT NULL,
+  completed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_extraction_learning_runs_completed ON extraction_learning_runs(completed_at DESC);
 
 CREATE TABLE IF NOT EXISTS quotation_files (
   id              SERIAL PRIMARY KEY,

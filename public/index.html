@@ -13,6 +13,7 @@
   <form class="login-card" id="login-form">
     <h1>Approval Note Generator</h1>
     <p class="muted">Dharti Dredging &amp; Infrastructure Limited</p>
+    <p class="muted">Use the username and password provided for your account (not your full name). Passwords are case-sensitive. On your first sign-in, use <strong>Change password</strong> to set your own password.</p>
     <label>Username<input name="username" autocomplete="username" required autofocus></label>
     <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
     <button type="submit" class="btn primary wide">Sign in</button>
@@ -50,6 +51,16 @@
   <div class="modal" role="dialog" aria-modal="true">
     <header><h2 id="modal-title"></h2><button class="btn ghost small" id="modal-close">✕</button></header>
     <div class="modal-body" id="modal-body"></div>
+  </div>
+  <div class="discard-confirm" id="discard-note-prompt" hidden>
+    <div class="discard-confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="discard-note-title">
+      <h2 id="discard-note-title">Discard this new note?</h2>
+      <p>Your entries will be lost. Do you want to discard the note?</p>
+      <div class="discard-confirm-actions">
+        <button class="btn" id="discard-note-no">No, keep editing</button>
+        <button class="btn primary" id="discard-note-yes">Yes, discard</button>
+      </div>
+    </div>
   </div>
 </div>
 

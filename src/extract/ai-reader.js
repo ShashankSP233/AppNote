@@ -15,7 +15,7 @@ const isImageFile = (f) => (f.mimeType || '').startsWith('image/') || IMAGE_EXT.
  * @param {{buffer: Buffer, originalName?: string, mimeType?: string}[]} files
  * @returns {Promise<{result: object} | {failure: string, code: string}>}
  */
-export async function readWithAiService(files, { env = process.env, confidenceFloor = 45 } = {}) {
+export async function readWithAiService(files, { env = process.env, confidenceFloor = 45, waitForQueue = false } = {}) {
   // The service reads one document per request: prefer a PDF, then an image.
   const chosen = files.find(isPdfFile) || files.find(isImageFile);
   if (!chosen) {
@@ -24,7 +24,7 @@ export async function readWithAiService(files, { env = process.env, confidenceFl
 
   let body;
   try {
-    body = await extractWithService(chosen, { env, mode: 'auto' });
+    body = await extractWithService(chosen, { env, mode: 'auto', waitForQueue });
   } catch (error) {
     if (error instanceof AiServiceError) return { failure: error.message, code: error.code };
     return { failure: 'The AI reader failed unexpectedly.', code: 'unexpected' };
