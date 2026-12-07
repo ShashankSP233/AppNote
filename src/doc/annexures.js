@@ -323,9 +323,14 @@ export function scheduleAnnexure(note, letter) {
   const { headCell, band } = themed(note);
   const children = [...annexureHeading(letter, 'Payment schedule')];
   const schedule = note.schedule;
+  const ldText = note.ld_applicable
+    ? `LD is applicable${note.ld_days_after_activation != null ? ` after ${note.ld_days_after_activation} days from activation` : ''}${note.ld_percentage != null ? ` at ${note.ld_percentage}%` : ''}.`
+    : 'LD is not applicable.';
 
   if (!schedule.rows.length) {
     children.push(calloutBox('No payment schedule has been entered on this note.', { tone: 'warn' }));
+    children.push(para('Liquidated damages (LD)', { bold: true, size: 10, before: 8, after: 2 }));
+    children.push(para(ldText, { size: 9.5 }));
     return children;
   }
 
@@ -373,6 +378,9 @@ export function scheduleAnnexure(note, letter) {
   ]));
 
   children.push(table(rows, { borders: GRID }));
+
+  children.push(para('Liquidated damages (LD)', { bold: true, size: 10, before: 8, after: 2 }));
+  children.push(para(ldText, { size: 9.5 }));
 
   children.push(para([
     text('Total scheduled in words: ', { bold: true, size: 9.5 }),

@@ -26,7 +26,7 @@ export function buildAnnexures(note) {
   plan.push({ kind: 'requisition', title: 'Requisition' });
   plan.push({ kind: 'comparison', title: 'Comparative statement of quotations' });
 
-  if (note.milestones.length) {
+  if (note.milestones.length || note.ld_applicable || note.ld_days_after_activation != null || note.ld_percentage != null) {
     plan.push({ kind: 'schedule', title: 'Payment schedule' });
   }
 

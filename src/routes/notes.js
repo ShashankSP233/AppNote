@@ -256,10 +256,16 @@ router.patch('/:id', wrap(async (req, res) => {
 
   const allowed = ['subject', 'item_description', 'project_id', 'requisition_id', 'note_date',
     'mode_of_payment', 'payment_terms', 'transport_charges', 'delivery_terms',
-    'place_of_supply', 'supply_state_code', 'status_label', 'selection_reason'];
+    'place_of_supply', 'supply_state_code', 'status_label', 'selection_reason',
+    'ld_applicable', 'ld_days_after_activation', 'ld_percentage'];
 
   for (const key of allowed) {
-    if (b[key] !== undefined) set(key, b[key] === '' ? null : b[key]);
+    if (b[key] !== undefined) {
+      if (key === 'ld_applicable') set(key, b[key] === true || b[key] === 'true');
+      else if (key === 'ld_days_after_activation') set(key, b[key] === '' ? null : Math.max(0, Math.trunc(Number(b[key]))));
+      else if (key === 'ld_percentage') set(key, b[key] === '' ? null : Number(b[key]));
+      else set(key, b[key] === '' ? null : b[key]);
+    }
   }
 
   if (b.note_no !== undefined) {

@@ -293,6 +293,9 @@ function termsBlock(note) {
   if (note.transport_charges) children.push(bullet(`Transportation Charges: ${note.transport_charges}`));
   if (note.payment_terms) children.push(bullet(`Payment Terms: ${note.payment_terms}`));
   if (note.delivery_terms) children.push(bullet(`Delivery/Dispatch: ${note.delivery_terms}`));
+  children.push(bullet(note.ld_applicable
+    ? `Liquidated damages (LD): Applicable${note.ld_days_after_activation != null ? ` after ${note.ld_days_after_activation} days from activation` : ''}${note.ld_percentage != null ? ` at ${note.ld_percentage}%` : ''}.`
+    : 'Liquidated damages (LD): Not applicable.'));
   if (note.milestones.length) {
     children.push(bullet('The payment schedule is at Annexure C.'));
   }

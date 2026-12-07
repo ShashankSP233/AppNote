@@ -664,6 +664,18 @@ function detailsTab(note) {
               <input name="payment_terms" value="${esc(note.payment_terms || '')}" placeholder="50% advance along with PO and balance 50% against proforma invoice"></div>
             <div class="field"><span>Delivery / dispatch</span>
               <input name="delivery_terms" value="${esc(note.delivery_terms || '')}" placeholder="Within 10 days from receipt of payment"></div>
+            <h4 style="margin-top:18px">Liquidated damages (LD)</h4>
+            <div class="field-row">
+              <div class="field"><label for="ld-applicable">Does LD apply?</label>
+                <select id="ld-applicable" name="ld_applicable">
+                  <option value="false" ${!note.ld_applicable ? 'selected' : ''}>No</option>
+                  <option value="true" ${note.ld_applicable ? 'selected' : ''}>Yes</option>
+                </select></div>
+              <div class="field"><label for="ld-days">Days after activation</label>
+                <input id="ld-days" name="ld_days_after_activation" type="number" min="0" step="1" value="${esc(note.ld_days_after_activation ?? '')}" placeholder="If applicable"></div>
+              <div class="field"><label for="ld-percentage">LD percentage (%)</label>
+                <input id="ld-percentage" name="ld_percentage" type="number" min="0" step="0.01" value="${esc(note.ld_percentage ?? '')}" placeholder="If applicable"></div>
+            </div>
             ${locked ? '' : '<button class="btn primary" type="submit">Save</button>'}
           </form>
         </div>

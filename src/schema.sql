@@ -149,6 +149,9 @@ CREATE TABLE IF NOT EXISTS approval_notes (
   delivery_terms      TEXT,
   place_of_supply     TEXT,
   supply_state_code   TEXT,
+  ld_applicable       BOOLEAN NOT NULL DEFAULT FALSE,
+  ld_days_after_activation INTEGER,
+  ld_percentage       NUMERIC(6,2),
 
   -- Workflow
   status              TEXT NOT NULL DEFAULT 'draft'
@@ -165,6 +168,9 @@ CREATE TABLE IF NOT EXISTS approval_notes (
 ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS requisition_source TEXT;
 ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS requisition_source_id TEXT;
 ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS source_requisition_snapshot JSONB;
+ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS ld_applicable BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS ld_days_after_activation INTEGER;
+ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS ld_percentage NUMERIC(6,2);
 
 CREATE INDEX IF NOT EXISTS idx_notes_status ON approval_notes(status);
 CREATE INDEX IF NOT EXISTS idx_notes_project ON approval_notes(project_id);
