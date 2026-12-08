@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 import { Document, Packer, PageOrientation, Header, Footer, AlignmentType, PageNumber, TextRun, ImageRun } from 'docx';
-import { buildFrontPage, buildPostDeliveryPage } from './approval-note.js';
+import { buildFrontPage, buildPostDeliveryPage, editHistoryAppendix } from './approval-note.js';
 import { requisitionAnnexure, comparisonAnnexure, scheduleAnnexure, quotationAnnexure } from './annexures.js';
 import { DOC_STYLES, PAGE_MARGINS, LANDSCAPE_MARGINS, para, text, FONT, pt, COLOURS } from './helpers.js';
 import { formatDate, slugify } from '../domain.js';
@@ -42,6 +42,10 @@ export function buildAnnexures(note) {
       title: `Quotation — ${quotation.vendor_name}`,
       quotation,
     });
+  }
+
+  if (note.edit_history?.length) {
+    plan.push({ kind: 'change_history', title: 'Change history' });
   }
 
   return plan.map((entry, index) => ({
@@ -125,7 +129,7 @@ export async function generateApprovalNote(note) {
   }
 
   // --- The rest, portrait --------------------------------------------------
-  const remaining = annexures.filter((a) => !['requisition', 'comparison'].includes(a.kind));
+  const remaining = annexures.filter((a) => !['requisition', 'comparison', 'change_history'].includes(a.kind));
   if (remaining.length) {
     const children = [];
     for (const [index, annexure] of remaining.entries()) {
@@ -158,6 +162,18 @@ export async function generateApprovalNote(note) {
     footers: { default: footer },
     children: buildPostDeliveryPage(note),
   });
+
+  const historyAnnexure = annexures.find((annexure) => annexure.kind === 'change_history');
+  if (historyAnnexure) {
+    sections.push({
+      properties: {
+        page: { margin: PAGE_MARGINS, size: { orientation: PageOrientation.PORTRAIT } },
+      },
+      headers: { default: annexureHeader },
+      footers: { default: footer },
+      children: editHistoryAppendix(note, historyAnnexure.letter),
+    });
+  }
 
   const document = new Document({
     styles: DOC_STYLES,

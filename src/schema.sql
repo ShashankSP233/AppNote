@@ -530,6 +530,10 @@ CREATE TABLE IF NOT EXISTS workflow_steps (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE workflow_steps DROP CONSTRAINT IF EXISTS workflow_steps_step_type_check;
+ALTER TABLE workflow_steps ADD CONSTRAINT workflow_steps_step_type_check
+  CHECK (step_type IN ('check','accounts','verify','approve','approve_md','approve_chairman'));
+
 CREATE INDEX IF NOT EXISTS idx_steps_note ON workflow_steps(note_id, step_order);
 CREATE INDEX IF NOT EXISTS idx_steps_assignee ON workflow_steps(assignee_id)
   WHERE decision = 'pending';
@@ -553,6 +557,10 @@ CREATE TABLE IF NOT EXISTS note_edit_requests (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_one_pending_edit_request
   ON note_edit_requests(note_id) WHERE status = 'pending';
 
+ALTER TABLE note_edit_requests DROP CONSTRAINT IF EXISTS note_edit_requests_stage_type_check;
+ALTER TABLE note_edit_requests ADD CONSTRAINT note_edit_requests_stage_type_check
+  CHECK (stage_type IN ('accounts','check','verify','approve','approve_md','approve_chairman'));
+
 CREATE TABLE IF NOT EXISTS workflow_comment_history (
   id                BIGSERIAL PRIMARY KEY,
   note_id           INTEGER NOT NULL REFERENCES approval_notes(id) ON DELETE CASCADE,
@@ -566,6 +574,10 @@ CREATE TABLE IF NOT EXISTS workflow_comment_history (
 
 CREATE INDEX IF NOT EXISTS idx_workflow_comment_history_note
   ON workflow_comment_history(note_id, created_at, id);
+
+ALTER TABLE workflow_comment_history DROP CONSTRAINT IF EXISTS workflow_comment_history_stage_type_check;
+ALTER TABLE workflow_comment_history ADD CONSTRAINT workflow_comment_history_stage_type_check
+  CHECK (stage_type IN ('accounts','check','verify','approve','approve_md','approve_chairman'));
 
 -- Preserve comments already recorded before this history table was added.
 INSERT INTO workflow_comment_history
