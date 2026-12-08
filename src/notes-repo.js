@@ -128,7 +128,7 @@ export async function loadNote(noteId, { includeFiles = true, includeSensitiveVe
   }
   delete note.source_requisition_snapshot;
 
-  const [quotations, noteItems, criteriaRows, criteriaValues, milestones, accounts, steps, editRequest, workflowComments, requisitionItems] =
+  const [quotations, noteItems, criteriaRows, criteriaValues, milestones, accounts, steps, editRequest, workflowComments, editHistory, requisitionItems] =
     await Promise.all([
       many(
         `SELECT q.*,
@@ -161,7 +161,9 @@ export async function loadNote(noteId, { includeFiles = true, includeSensitiveVe
            FROM workflow_steps w
            LEFT JOIN users u ON u.id = w.assignee_id
           WHERE w.note_id = $1
-          ORDER BY w.step_order, w.id`,
+          ORDER BY w.step_order,
+                   CASE w.step_type WHEN 'check' THEN 1 WHEN 'accounts' THEN 2 ELSE 3 END,
+                   w.id`,
         [noteId],
       ),
       many(
@@ -177,6 +179,17 @@ export async function loadNote(noteId, { includeFiles = true, includeSensitiveVe
            FROM workflow_comment_history
           WHERE note_id = $1
           ORDER BY created_at, id`,
+        [noteId],
+      ),
+      many(
+        `SELECT * FROM (
+           SELECT id, user_name, action, entity, entity_id, detail, created_at
+             FROM audit_log
+            WHERE note_id = $1 AND detail ? 'changes'
+              AND CASE WHEN jsonb_typeof(detail->'changes') = 'array'
+                       THEN jsonb_array_length(detail->'changes') > 0 ELSE FALSE END
+            ORDER BY created_at DESC, id DESC LIMIT 500
+         ) recent ORDER BY created_at, id`,
         [noteId],
       ),
       note.requisition_source === 'reqflow'
@@ -329,6 +342,7 @@ export async function loadNote(noteId, { includeFiles = true, includeSensitiveVe
     edit_request_pending: editRequest.some((request) => request.status === 'pending'),
     edit_requests: editRequest,
     workflow_comments: workflowComments,
+    edit_history: editHistory,
     files,
     requisition_items: requisitionItems,
     selected_quotation: selected,
@@ -505,6 +519,7 @@ export async function listNotes({
   projectId = null,
   preparedBy = null,
   assignedTo = null,
+  assignedRole = null,
   search = null,
   limit = 50,
   offset = 0,
@@ -524,11 +539,21 @@ export async function listNotes({
   if (projectId) where.push(`n.project_id = ${param(Number(projectId))}`);
   if (preparedBy) where.push(`n.prepared_by = ${param(Number(preparedBy))}`);
   if (assignedTo) {
+    const roleStages = {
+      checker: ['check'], accounts: ['accounts'], verifier: ['verify'],
+      approver: ['approve', 'approve_md', 'approve_chairman'],
+      admin: ['check', 'accounts', 'verify', 'approve', 'approve_md', 'approve_chairman'],
+    }[assignedRole] || [];
     where.push(`(EXISTS (
       SELECT 1 FROM workflow_steps w
        WHERE w.note_id = n.id
-         AND w.assignee_id = ${param(Number(assignedTo))}
+         AND (w.assignee_id = ${param(Number(assignedTo))}
+           OR (w.assignee_id IS NULL AND w.step_type = ANY(${param(roleStages)}::text[])))
          AND w.decision = 'pending'
+         AND w.step_order = (
+           SELECT MIN(open_step.step_order) FROM workflow_steps open_step
+            WHERE open_step.note_id = n.id AND open_step.decision = 'pending'
+         )
          AND NOT EXISTS (
            SELECT 1 FROM note_edit_requests er
             WHERE er.note_id = n.id AND er.status = 'pending'

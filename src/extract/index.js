@@ -58,7 +58,10 @@ export async function extractFromFiles(files, { mode = EXTRACTION_MODE, escalate
   // --- Hosted AI reader, with fallback --------------------------------------
   if (mode === 'ai') {
     const outcome = await readWithAiService(files, { confidenceFloor: CONFIDENCE_FLOOR, waitForQueue: true });
-    if (outcome.result) return outcome.result;
+    if (outcome.result) {
+      outcome.result.candidates = [candidateSnapshot(outcome.result)];
+      return outcome.result;
+    }
 
     // Log only the failure code; document content, values and keys stay private.
     console.warn(`[extract] AI reader not used (${outcome.code}).`);
@@ -160,13 +163,30 @@ export async function extractFromFiles(files, { mode = EXTRACTION_MODE, escalate
   }
 
   const ai = outcome.result;
+  const candidates = [...(local.candidates || [])];
   if (ai.confidence > local.confidence) {
     ai.warnings.unshift(`The local reader scored ${local.confidence}%, below the ${ESCALATION_CONFIDENCE}% escalation threshold. The quotation was escalated to the AI reader.`);
+    candidates.push(candidateSnapshot(ai));
+    ai.candidates = candidates;
     return ai;
   }
 
   local.warnings.push(`The local reading scored ${local.confidence}%, below the ${ESCALATION_CONFIDENCE}% escalation threshold. AI reading was also attempted (${ai.confidence}%); the higher-scoring local result is shown.`);
+  candidates.push(candidateSnapshot(ai));
+  local.candidates = candidates;
   return local;
+}
+
+function candidateSnapshot(result) {
+  return {
+    source: result.source,
+    method: result.method,
+    confidence: result.confidence,
+    fields: result.fields || {},
+    items: result.items || [],
+    warnings: result.warnings || [],
+    needsManualEntry: Boolean(result.needsManualEntry),
+  };
 }
 
 function finalise(attempts, notes, { pdfPageCount = 0 } = {}) {
@@ -202,6 +222,8 @@ function finalise(attempts, notes, { pdfPageCount = 0 } = {}) {
     warnings.push(`Other reading attempts scored lower: ${others}.`);
   }
 
+  const candidates = ranked.map(candidateSnapshot);
+
   return {
     ok: true,
     source: best.source,
@@ -212,6 +234,7 @@ function finalise(attempts, notes, { pdfPageCount = 0 } = {}) {
     warnings,
     pageCount: pdfPageCount,
     needsManualEntry: best.confidence < CONFIDENCE_FLOOR || !(best.items || []).length,
+    candidates,
   };
 }
 
