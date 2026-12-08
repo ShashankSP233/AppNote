@@ -538,7 +538,9 @@ function signatureBlock(note) {
   const children = [];
 
   const stageLabel = {
-    accounts: 'Accounts verified by', check: 'Checked by', verify: 'Verified by', approve: 'Approved by',
+    check: 'Checked by', accounts: 'Accounts verified by', verify: 'Verified by',
+    approve_md: 'Approved by Managing Director Sir', approve_chairman: 'Approved by Chairman Sir',
+    approve: 'Approved by',
   };
 
   const slots = [{
@@ -559,11 +561,11 @@ function signatureBlock(note) {
 
   if (note.steps.length === 0) {
     slots.push(
+      { role: 'Checked by', name: '' },
       { role: 'Accounts verified by', name: '' },
-      { role: 'Checked by', name: '' }, { role: 'Checked by', name: '' },
-      { role: 'Verified by', name: '' }, { role: 'Verified by', name: '' },
-      { role: 'Approved by', name: 'Managing Director Sir' },
-      { role: 'Approved by', name: 'Hon. Chairman Sir' },
+      { role: 'Verified by', name: '' },
+      { role: 'Approved by Managing Director Sir', name: 'Managing Director Sir' },
+      { role: 'Approved by Chairman Sir', name: 'Hon. Chairman Sir' },
     );
   }
 
@@ -604,7 +606,8 @@ function signatureBlock(note) {
 /** Workflow remarks are printed as numbered notes below the signature strip. */
 function workflowCommentsBlock(note) {
   const stageLabel = {
-    accounts: 'Accounts', check: 'Checkers', verify: 'Verification', approve: 'Approvers',
+    accounts: 'Accounts', check: 'Checker', verify: 'Verification', approve: 'Approvers',
+    approve_md: 'Managing Director', approve_chairman: 'Chairman',
   };
   const workflowComments = note.workflow_comments?.length
     ? note.workflow_comments
@@ -661,6 +664,34 @@ export function buildFrontPage(note, { annexureIndex = [] } = {}) {
     children.push(para('Encl:. Quotations Enclosed.', { bold: true, size: 9.5, before: 4 }));
   }
 
+  return children;
+}
+
+function auditValue(value) {
+  if (value === null || value === undefined || value === '') return '(blank)';
+  if (typeof value === 'string') return value;
+  return JSON.stringify(value);
+}
+
+export function editHistoryAppendix(note, letter = null) {
+  const entries = note.edit_history || [];
+  if (!entries.length) return [];
+  const children = [
+    para(`Appendix ${letter ? `${letter} — ` : ''}Change history`, { bold: true, size: 14, pageBreakBefore: true, after: 4 }),
+    para('Recorded edits made while preparing or reviewing this approval note. Each entry shows the saved value before and after the change.',
+      { size: 8.5, color: COLOURS.MUTED, after: 8 }),
+  ];
+  for (const entry of entries) {
+    const timestamp = workflowTimestamp(entry.created_at);
+    children.push(para(`${entry.user_name || 'System'} · ${timestamp} · ${(entry.action || 'edit').replaceAll('_', ' ')}`,
+      { bold: true, size: 9, before: 5, after: 2 }));
+    for (const change of entry.detail?.changes || []) {
+      children.push(para([
+        text(`${String(change.field || 'Field').replaceAll('_', ' ')}: `, { bold: true, size: 8 }),
+        text(`${auditValue(change.before)} → ${auditValue(change.after)}`, { size: 8 }),
+      ], { after: 2 }));
+    }
+  }
   return children;
 }
 

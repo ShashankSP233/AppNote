@@ -1,9 +1,11 @@
 import express from 'express';
 import { one, many, query, tx } from '../db.js';
 import { wrap, httpError, requireAuth, requireRole, audit } from '../middleware.js';
-import { loadNote } from '../notes-repo.js';
+import { loadNote, assessAccountsReadiness } from '../notes-repo.js';
 import { TDS_SECTIONS, TCS_SECTIONS, GST_RATES, SUPPLY_TYPES, suggestTds, computeDeductions, TAX_DISCLAIMER } from '../tax.js';
 import { num, round2, isValidGstin, isValidPan, panFromGstin, constitutionFromPan, stateNameFromCode } from '../domain.js';
+import { assertAccountsStageEditable } from '../workflow-permissions.js';
+import { auditChange } from '../audit-changes.js';
 
 const router = express.Router();
 
@@ -27,12 +29,7 @@ async function requireNote(id) {
 }
 
 function assertAccountsTabEditable(note, user) {
-  if (['accounts', 'admin'].includes(user.role)) return;
-  if (user.role !== 'preparer') throw httpError(403, 'Only the preparer and Accounts can edit this tab.');
-  if (!['draft', 'on_hold', 'rejected'].includes(note.status)) {
-    throw httpError(409, 'The preparer can edit Accounts details only while the note is a draft, on hold, or returned for edits.');
-  }
-  if (note.prepared_by !== user.id) throw httpError(403, 'Only the preparer can prepare these details.');
+  assertAccountsStageEditable(note, user);
 }
 
 const isAccountsReviewer = (user) => ['accounts', 'admin'].includes(user.role);
@@ -52,6 +49,7 @@ router.post('/notes/:id/tax-verify', requireRole('preparer', 'accounts', 'admin'
   if (!entries.length) throw httpError(400, 'Send the lines to verify.');
 
   const validIds = new Set(note.items.map((i) => i.id));
+  const changes = [];
 
   await tx(async () => {
     for (const entry of entries) {
@@ -67,6 +65,15 @@ router.post('/notes/:id/tax-verify', requireRole('preparer', 'accounts', 'admin'
 
       if (rate !== null && (rate < 0 || rate > 50)) {
         throw httpError(400, `${rate}% is not a sensible GST rate.`);
+      }
+      const previous = note.items.find((item) => item.id === itemId);
+      for (const [field, before, after] of [
+        ['confirmed GST rate', previous?.verified_gst_rate, verified ? rate : null],
+        ['tax verified', previous?.tax_verified, verified],
+        ['tax remark', previous?.tax_remark, entry.tax_remark || null],
+      ]) {
+        const change = auditChange(`line ${previous?.line_no || itemId} ${field}`, before, after);
+        if (change) changes.push(change);
       }
 
       // The casts matter: against an untyped NULL in the ELSE branch Postgres
@@ -104,7 +111,7 @@ router.post('/notes/:id/tax-verify', requireRole('preparer', 'accounts', 'admin'
 
   await audit(req, {
     noteId, action: 'tax_verified', entity: 'note', entityId: noteId,
-    detail: { lines: entries.length },
+    detail: { changes },
   });
 
   const refreshed = await loadNote(noteId, { includeSensitiveVendorDetails: true });
@@ -222,9 +229,9 @@ router.put('/notes/:id/accounts', requireRole('preparer', 'accounts', 'admin'), 
         workflow_reviewed_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
              $25,$26,$27,$28,$29,$30,
-             CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END,
+      CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END,
              now(),
-             CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END)
+      NULL::timestamptz)
      ON CONFLICT (note_id) DO UPDATE SET
         gst_number_checked = EXCLUDED.gst_number_checked,
         gst_status = EXCLUDED.gst_status,
@@ -257,7 +264,7 @@ router.put('/notes/:id/accounts', requireRole('preparer', 'accounts', 'admin'), 
         reviewed_by = CASE WHEN $31::boolean THEN EXCLUDED.reviewed_by ELSE accounts_review.reviewed_by END,
         reviewed_at = CASE WHEN $31::boolean THEN now() ELSE accounts_review.reviewed_at END,
         updated_at = now(),
-        workflow_reviewed_at = CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END`,
+        workflow_reviewed_at = NULL::timestamptz`,
     values,
   );
 
@@ -296,13 +303,40 @@ router.put('/notes/:id/accounts', requireRole('preparer', 'accounts', 'admin'), 
 
   await audit(req, {
     noteId, action: 'accounts_updated', entity: 'note', entityId: noteId,
-    detail: { tds: deductions.tds, tcs: deductions.tcs },
+    detail: { changes: Object.keys(b).map((field) => auditChange(field, note.accounts?.[field], b[field])).filter(Boolean) },
   });
 
   res.json({
     note: await loadNote(noteId, { includeSensitiveVendorDetails: true }),
     warnings: deductions.warnings,
   });
+}));
+
+/** Accounts explicitly confirms its review after saving the Accounts tab. */
+router.post('/notes/:id/accounts/confirm', requireRole('accounts', 'admin'), wrap(async (req, res) => {
+  const noteId = Number(req.params.id);
+  const note = await requireNote(noteId);
+  assertAccountsTabEditable(note, req.user);
+  if (!note.accounts) throw httpError(409, 'Save the Accounts tab before confirming it.');
+
+  const readiness = assessAccountsReadiness(note);
+  const blocking = readiness.blocking.filter((item) => !item.startsWith('Accounts must complete and save the Accounts tab'));
+  if (blocking.length) throw httpError(422, 'Complete the Accounts checks before confirming.', { blocking });
+  if (note.accounts.workflow_reviewed_at) {
+    return res.json({ note });
+  }
+
+  await query(
+    `UPDATE accounts_review
+        SET workflow_reviewed_at = now(), reviewed_by = $1, reviewed_at = now(), updated_at = now()
+      WHERE note_id = $2`,
+    [req.user.id, noteId],
+  );
+  await audit(req, {
+    noteId, action: 'accounts_review_confirmed', entity: 'note', entityId: noteId,
+    detail: { changes: [auditChange('Accounts verified', false, true)] },
+  });
+  res.json({ note: await loadNote(noteId, { includeSensitiveVendorDetails: true }) });
 }));
 
 /**

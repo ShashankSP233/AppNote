@@ -355,10 +355,13 @@ export function schedulePayments(milestones = [], {
   });
 
   const grossScheduled = round2(grossRows.reduce((s, r) => s + r.grossAmount, 0));
-  const rows = grossRows.map((row) => {
-    const share = num(grandTotal) > 0 ? row.grossAmount / num(grandTotal) : 0;
-    const tds = round2(num(tdsAmount) * share);
-    const tcs = round2(num(tcsAmount) * share);
+  const finalRowIndex = grossRows.length - 1;
+  const rows = grossRows.map((row, index) => {
+    // Withhold/apply these once at final settlement, not proportionally on
+    // every advance or interim milestone.
+    const finalSettlement = index === finalRowIndex;
+    const tds = finalSettlement ? round2(num(tdsAmount)) : 0;
+    const tcs = finalSettlement ? round2(num(tcsAmount)) : 0;
     return { ...row, tdsAmount: tds, tcsAmount: tcs, amount: round2(row.grossAmount - tds + tcs) };
   });
   const scheduled = round2(rows.reduce((s, r) => s + r.amount, 0));

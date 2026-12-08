@@ -87,7 +87,7 @@ const bytes = (n) => {
 
 const STATUS_LABEL = {
   draft: 'Draft',
-  pending_check: 'With checkers',
+  pending_check: 'With Checker & Accounts',
   pending_verify: 'With verifiers',
   pending_accounts: 'With accounts',
   pending_approval: 'With approvers',
@@ -134,6 +134,7 @@ const state = {
   user: null,
   note: null,
   tab: 'details',
+  editModeNoteId: null,
   reviewQuotationId: null,
   projects: [],
   vendors: [],
@@ -552,6 +553,7 @@ async function renderNote(id, tab) {
       <h1 style="margin:0">${esc(note.note_no || `Note #${note.id}`)}</h1>
       ${statusBadge(note.status, note.edit_request_pending)}
       <div class="spacer"></div>
+      ${editable(note) ? `<button class="btn ${editing(note) ? 'primary' : ''}" id="edit-note-toggle">${editing(note) ? 'Done editing' : 'Edit'}</button>` : ''}
       <a class="btn" href="/api/notes/${note.id}/document" download>Download .docx</a>
       <a class="btn" href="/api/notes/${note.id}/package" download>Download package (.zip)</a>
     </div>
@@ -573,6 +575,10 @@ async function renderNote(id, tab) {
 
   view().querySelectorAll('[data-tab]').forEach((button) => {
     button.addEventListener('click', () => go(`#notes/${note.id}/${button.dataset.tab}`));
+  });
+  el('edit-note-toggle')?.addEventListener('click', async () => {
+    state.editModeNoteId = editing(note) ? null : note.id;
+    await renderNote(note.id, state.tab);
   });
 
   renderTab();
@@ -631,13 +637,36 @@ async function reload() {
   refreshInboxCount();
 }
 
-const editable = (note) => ['draft', 'on_hold', 'rejected'].includes(note.status)
-  && (state.user.role === 'admin' || note.prepared_by === state.user.id);
+const ACTIVE_WORKFLOW_STAGES = {
+  pending_check: ['check', 'accounts'], pending_accounts: ['accounts'], pending_verify: ['verify'],
+};
+const REVIEW_ROLE = { check: 'checker', accounts: 'accounts', verify: 'verifier', approve: 'approver',
+  approve_md: 'approver', approve_chairman: 'approver' };
+const openApprovalStages = (note) => {
+  if (note.status === 'pending_approval') {
+    const pending = (note.steps || []).filter((step) => step.decision === 'pending');
+    if (pending.length) {
+      const order = Math.min(...pending.map((step) => Number(step.step_order) || 0));
+      return [...new Set(pending.filter((step) => Number(step.step_order) === order).map((step) => step.step_type))];
+    }
+    if (note.steps?.some((step) => step.step_type === 'approve')) return ['approve'];
+  }
+  return ACTIVE_WORKFLOW_STAGES[note.status] || [];
+};
+const userHasWorkflowStep = (note, stageTypes = openApprovalStages(note)) => state.user.role === 'admin'
+  || note.steps.some((step) => stageTypes.includes(step.step_type)
+    && REVIEW_ROLE[step.step_type] === state.user.role && step.decision === 'pending'
+    && (step.assignee_id == null || Number(step.assignee_id) === Number(state.user.id)));
+const editable = (note) => ['approved', 'closed'].includes(note.status) ? false
+  : ['draft', 'on_hold', 'rejected'].includes(note.status)
+    ? state.user.role === 'admin' || Number(note.prepared_by) === Number(state.user.id)
+    : userHasWorkflowStep(note);
+const editing = (note) => editable(note) && Number(state.editModeNoteId) === Number(note.id);
 
 // --- Details ---------------------------------------------------------------
 
 function detailsTab(note) {
-  const locked = !editable(note);
+  const locked = !editing(note);
   const t = note.totals;
 
   return `
@@ -790,7 +819,7 @@ WIRE.details = (note) => {
 // --- Quotations: upload and the review screen ------------------------------
 
 function quotationsTab(note) {
-  const locked = !editable(note);
+  const locked = !editing(note);
   const reviewing = state.reviewQuotationId
     ? note.quotations.find((q) => q.id === state.reviewQuotationId)
     : null;
@@ -882,7 +911,7 @@ function confidenceBar(confidence) {
  * extraction proposes, a person disposes.
  */
 function reviewScreen(note, q) {
-  const locked = !editable(note);
+  const locked = !editing(note);
   const warnings = (q.extraction_notes || '').split('\n').filter(Boolean);
   const file = (q.files || [])[0];
 
@@ -899,6 +928,12 @@ function reviewScreen(note, q) {
     ${locked ? '' : `<button class="btn" id="reextract">Read it again</button>
       <button class="btn" id="read-deeper">Read deeper with AI</button>`}
   </div>
+  ${locked ? '' : `<div class="toolbar" style="margin-top:-8px;justify-content:flex-end">
+    <span class="muted">Compare readings:</span>
+    <button class="btn ghost small" data-extraction-source="pdf_text">PDF text</button>
+    <button class="btn ghost small" data-extraction-source="ocr">OCR</button>
+    <button class="btn ghost small" data-extraction-source="ai">AI</button>
+  </div>`}
 
   ${!q.vendor_source_id ? '<div class="notice">SiteERP is optional. Keep the vendor name from the quotation or type it here; this will not block confirmation.</div>' : ''}
 
@@ -1287,6 +1322,59 @@ WIRE.quotations = (note) => {
     }
   });
 
+  const sourceNames = { pdf_text: 'PDF text', ocr: 'OCR', ai: 'AI' };
+  const savedCandidates = () => {
+    try {
+      const raw = typeof q.extraction_raw === 'string' ? JSON.parse(q.extraction_raw) : q.extraction_raw;
+      const expires = Date.parse(raw?.candidates_expires_at || '');
+      return Number.isFinite(expires) && expires > Date.now() && Array.isArray(raw.candidates) ? raw.candidates : [];
+    } catch { return []; }
+  };
+  const showCandidate = (candidate) => {
+    const fields = candidate.fields || {};
+    const fieldRows = [
+      ['Vendor', fields.vendor_name], ['City', fields.vendor_city], ['GSTIN', fields.vendor_gstin],
+      ['Quotation ref.', fields.quotation_ref], ['Date', fields.quotation_date],
+      ['Basic as printed', fields.quoted_basic], ['Total as printed', fields.quoted_total],
+      ['GST %', fields.gst_rate],
+    ].filter(([, value]) => value !== null && value !== undefined && value !== '');
+    const itemRows = (candidate.items || []).map((item) => `<tr><td>${esc(item.description)}</td><td>${esc(item.hsn_sac || '—')}</td><td>${esc(item.quantity ?? '—')}</td><td>${esc(item.unit || '—')}</td><td>${esc(item.rate ?? '—')}</td><td>${esc(item.amount ?? '—')}</td></tr>`).join('');
+    const warnings = (candidate.warnings || []).map((warning) => `<li>${esc(warning)}</li>`).join('');
+    openModal(`${esc(sourceNames[candidate.source] || candidate.source)} reading`, `
+      <p>${esc(candidate.method || '')} · ${Math.round(Number(candidate.confidence) || 0)}% confidence</p>
+      ${fieldRows.length ? `<dl class="candidate-fields">${fieldRows.map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join('')}</dl>` : '<p class="muted">No header values were extracted.</p>'}
+      <h3>Lines (${(candidate.items || []).length})</h3>
+      <div class="table-scroll"><table><thead><tr><th>Description</th><th>HSN/SAC</th><th>Qty</th><th>Unit</th><th>Rate</th><th>Amount</th></tr></thead><tbody>${itemRows || '<tr><td colspan="6">No lines were extracted.</td></tr>'}</tbody></table></div>
+      ${warnings ? `<div class="notice warn"><strong>Reader notes</strong><ul>${warnings}</ul></div>` : ''}
+      <div class="toolbar"><button class="btn primary" id="use-extraction-candidate">Use this reading</button></div>`);
+    el('use-extraction-candidate')?.addEventListener('click', async () => {
+      const button = el('use-extraction-candidate');
+      button.disabled = true;
+      button.textContent = 'Applying…';
+      try {
+        const result = await api.post(`/quotations/${q.id}/reextract`, { candidate_id: candidate.id });
+        closeModal();
+        toast(`${sourceNames[candidate.source] || candidate.source} reading selected. Check every field against the quotation.`, 'good');
+        state.note = result.note;
+        await reload();
+      } catch (error) { button.disabled = false; button.textContent = 'Use this reading'; showError(error); }
+    });
+  };
+  view().querySelectorAll('[data-extraction-source]').forEach((button) => button.addEventListener('click', async () => {
+    const source = button.dataset.extractionSource;
+    const existing = savedCandidates().find((candidate) => candidate.source === source);
+    if (existing) { showCandidate(existing); return; }
+    button.disabled = true;
+    const oldText = button.textContent;
+    button.textContent = `Reading ${sourceNames[source]}…`;
+    try {
+      const result = await api.post(`/quotations/${q.id}/reextract`, { mode: source === 'pdf_text' ? 'text' : source, preview: true });
+      if (!result.candidate) throw new Error('No result was available for that reading method.');
+      showCandidate(result.candidate);
+    } catch (error) { showError(error); }
+    finally { button.disabled = false; button.textContent = oldText; }
+  }));
+
   const recalcTotal = () => {
     let total = 0;
     view().querySelectorAll('tr[data-line]').forEach((tr) => {
@@ -1371,7 +1459,7 @@ WIRE.quotations = (note) => {
 
 function compareTab(note) {
   const rows = note.comparison.rows;
-  const locked = !editable(note);
+  const locked = !editing(note);
 
   if (!rows.length) {
     return '<div class="empty"><h3>Nothing to compare yet</h3><p>Add quotations first.</p></div>';
@@ -1628,7 +1716,7 @@ WIRE.compare = (note) => {
 // --- Priced schedule -------------------------------------------------------
 
 function itemsTab(note) {
-  const locked = !editable(note);
+  const locked = !editing(note);
   const t = note.totals;
 
   return `
@@ -1761,8 +1849,8 @@ WIRE.items = (note) => {
 
 function accountsTab(note) {
   const isAccounts = ['accounts', 'admin'].includes(state.user.role);
-  const isPreparer = state.user.role === 'preparer' && editable(note);
-  const canEdit = isAccounts || isPreparer;
+  const isPreparer = state.user.role === 'preparer' && editing(note);
+  const canEdit = (isAccounts && !['approved', 'closed'].includes(note.status)) || isPreparer;
   const accounts = note.accounts || {};
   const catalogue = state.taxCatalogue;
   const deductions = note.deductions;
@@ -1775,7 +1863,7 @@ function accountsTab(note) {
   return `
   ${isPreparer ? '<div class="notice info">Prepare the GST, TDS/TCS, vendor-check and tax-rate details here. Accounts will cross-check them and can correct anything before approving.</div>' : ''}
   ${!canEdit ? '<div class="notice info">This tab is read-only for your role.</div>' : ''}
-  ${isAccounts && !accounts.workflow_reviewed_at ? '<div class="notice warn">Accounts must save this review during the current approval round before the Accounts stage can approve it.</div>' : ''}
+  ${isAccounts && !accounts.workflow_reviewed_at ? '<div class="notice warn">Save your Accounts changes, then click “Accounts verified” to confirm this review.</div>' : ''}
 
   <div class="card">
     <header><h2>Item-wise tax verification</h2>
@@ -1807,7 +1895,7 @@ function accountsTab(note) {
               <td><input name="tax_remark" value="${esc(item.tax_remark || '')}"
                 placeholder="why the rate differs, if it does" ${canEdit ? '' : 'disabled'}></td>
               <td class="shrink center"><input name="tax_verified" type="checkbox"
-                ${item.tax_verified ? 'checked' : ''} ${isAccounts ? '' : 'disabled'}></td>
+                ${item.tax_verified ? 'checked' : ''} ${canEdit && isAccounts ? '' : 'disabled'}></td>
             </tr>`;
           }).join('')}
         </tbody>
@@ -1890,6 +1978,11 @@ function accountsTab(note) {
     </div>
   </div>
 
+  ${isAccounts && !['approved', 'closed'].includes(note.status) ? `<div class="card"><div class="card-body" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+    <button class="btn primary" id="accounts-verified" ${accounts.workflow_reviewed_at ? 'disabled' : ''}>${accounts.workflow_reviewed_at ? 'Accounts verified ✓' : 'Accounts verified'}</button>
+    <span class="muted">Save the Accounts form before confirming. Any later Accounts change clears this confirmation.</span>
+  </div></div>` : ''}
+
   ${deductions.warnings.length ? `<div class="notice amber">
     <strong>Worth checking</strong>
     <ul>${deductions.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
@@ -1920,6 +2013,19 @@ WIRE.accounts = (note) => {
       toast('Every line confirmed.', 'good');
       await reload();
     } catch (error) { showError(error); }
+  });
+
+  el('accounts-verified')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await api.post(`/notes/${note.id}/accounts/confirm`, {});
+      toast('Accounts review confirmed.', 'good');
+      await reload();
+    } catch (error) {
+      button.disabled = false;
+      showError(error);
+    }
   });
 
   el('run-checklist')?.addEventListener('click', async () => {
@@ -1984,7 +2090,7 @@ WIRE.accounts = (note) => {
 // --- Payment schedule ------------------------------------------------------
 
 function scheduleTab(note) {
-  const locked = !editable(note);
+  const locked = !editing(note);
   const schedule = note.schedule;
 
   return `
@@ -2003,7 +2109,8 @@ function scheduleTab(note) {
           <th class="right shrink">Net payment</th><th class="shrink"></th>
         </tr></thead>
         <tbody id="milestones-body">
-          ${schedule.rows.map((m, index) => milestoneRow(m, index, locked)).join('')}
+          ${schedule.rows.map((m, index) => milestoneRow(m, index, locked,
+            index === schedule.rows.length - 1, note.deductions.tds.applicable || note.deductions.tcs.applicable)).join('')}
         </tbody>
         <tfoot>
           <tr><td colspan="8" class="right">Gross scheduled</td>
@@ -2027,7 +2134,7 @@ function scheduleTab(note) {
     ${schedule.warnings.map(esc).join(' ')}</div>` : ''}</div>`;
 }
 
-function milestoneRow(m, index, locked) {
+function milestoneRow(m, index, locked, isFinalSettlement = false, hasDeductions = false) {
   const attrs = locked ? 'disabled' : '';
   const percentAttrs = locked || m.basis === 'balance_gst' ? 'disabled' : '';
   return `<tr data-milestone>
@@ -2045,7 +2152,9 @@ function milestoneRow(m, index, locked) {
     <td class="shrink"><input name="fixed_amount" type="number" step="0.01" style="width:100px" value="${m.fixed_amount ?? ''}" ${attrs}></td>
     <td class="shrink center"><input name="is_retention" type="checkbox" ${m.is_retention ? 'checked' : ''} ${attrs}></td>
     <td class="num shrink"><span data-milestone-amount>${money(m.amount)}</span>
-      <small class="muted" data-milestone-tax>Gross ${money(m.grossAmount ?? m.amount)} · TDS −${money(m.tdsAmount || 0)} · TCS +${money(m.tcsAmount || 0)}</small></td>
+      <small class="muted" data-milestone-tax>${isFinalSettlement
+        ? `Gross ${money(m.grossAmount ?? m.amount)} · TDS −${money(m.tdsAmount || 0)} · TCS +${money(m.tcsAmount || 0)}`
+        : `Gross ${money(m.grossAmount ?? m.amount)}${hasDeductions ? ' · TDS/TCS at final payment' : ''}`}</small></td>
     <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-milestone>✕</button>'}</td>
   </tr>`;
 }
@@ -2066,20 +2175,23 @@ WIRE.schedule = (note) => {
       return amount;
     });
     const grossTotal = gross.reduce((sum, amount) => sum + amount, 0);
+    const hasDeductions = note.deductions.tds.applicable || note.deductions.tcs.applicable;
     let scheduled = 0;
     rows.forEach((tr, index) => {
-      const share = Number(note.totals.grandTotal || 0) ? gross[index] / Number(note.totals.grandTotal) : 0;
-      const tds = Math.round(Number(note.deductions.tds.amount || 0) * share * 100) / 100;
-      const tcs = Math.round(Number(note.deductions.tcs.amount || 0) * share * 100) / 100;
+      const finalSettlement = index === rows.length - 1;
+      const tds = finalSettlement ? Number(note.deductions.tds.amount || 0) : 0;
+      const tcs = finalSettlement ? Number(note.deductions.tcs.amount || 0) : 0;
       const amount = Math.round((gross[index] - tds + tcs) * 100) / 100;
       tr.querySelector('[data-milestone-amount]').textContent = money(amount);
-      tr.querySelector('[data-milestone-tax]').textContent = `Gross ${money(gross[index])} · TDS −${money(tds)} · TCS +${money(tcs)}`;
+      tr.querySelector('[data-milestone-tax]').textContent = finalSettlement
+        ? `Gross ${money(gross[index])} · TDS −${money(tds)} · TCS +${money(tcs)}`
+        : `Gross ${money(gross[index])}${hasDeductions ? ' · TDS/TCS at final payment' : ''}`;
       scheduled += amount;
     });
     scheduled = Math.round(scheduled * 100) / 100;
     el('schedule-gross').textContent = money(grossTotal);
-    el('schedule-tds').textContent = money(grossTotal ? Number(note.deductions.tds.amount || 0) * grossTotal / Number(note.totals.grandTotal || 1) : 0);
-    el('schedule-tcs').textContent = money(grossTotal ? Number(note.deductions.tcs.amount || 0) * grossTotal / Number(note.totals.grandTotal || 1) : 0);
+    el('schedule-tds').textContent = money(grossTotal ? Number(note.deductions.tds.amount || 0) : 0);
+    el('schedule-tcs').textContent = money(grossTotal ? Number(note.deductions.tcs.amount || 0) : 0);
     el('schedule-scheduled').textContent = money(scheduled);
     const difference = Math.round((Number(note.deductions.netPayable || 0) - scheduled) * 100) / 100;
     el('schedule-warning').innerHTML = rows.length && Math.abs(difference) > 1
@@ -2102,6 +2214,7 @@ WIRE.schedule = (note) => {
     const tr = temp.firstElementChild;
     body.append(tr);
     wireMilestone(tr);
+    recalculate();
     return tr;
   };
 
@@ -2163,24 +2276,23 @@ WIRE.schedule = (note) => {
 
 // --- Workflow --------------------------------------------------------------
 
-const STAGE_ROLE = { check: 'checker', verify: 'verifier', accounts: 'accounts', approve: 'approver' };
-const STAGE_LABEL = { accounts: 'Accounts', check: 'Checkers', verify: 'Verification', approve: 'Approvers' };
+const STAGE_ROLE = { check: 'checker', verify: 'verifier', accounts: 'accounts', approve: 'approver',
+  approve_md: 'approver', approve_chairman: 'approver' };
+const STAGE_LABEL = { accounts: 'Accounts', check: 'Checker', verify: 'Verification', approve: 'Approvers',
+  approve_md: 'Managing Director', approve_chairman: 'Chairman' };
 const STAGE_STATUS = {
-  pending_check: 'check', pending_verify: 'verify',
-  pending_accounts: 'accounts', pending_approval: 'approve',
+  pending_check: 'check', pending_verify: 'verify', pending_accounts: 'accounts', pending_approval: 'approve_md',
 };
 
 function workflowTab(note) {
-  const currentStage = STAGE_STATUS[note.status];
-  const myTurn = currentStage
-    && (state.user.role === 'admin' || state.user.role === STAGE_ROLE[currentStage])
-    && note.steps.some((s) => s.step_type === currentStage && s.decision === 'pending'
-      && (s.assignee_id === state.user.id || s.assignee_id === null));
+  const activeStages = openApprovalStages(note);
+  const currentStage = activeStages.find((stage) => state.user.role === 'admin' || STAGE_ROLE[stage] === state.user.role)
+    || STAGE_STATUS[note.status];
+  const myTurn = Boolean(currentStage && userHasWorkflowStep(note, [currentStage]));
 
   const canSubmit = ['draft', 'on_hold', 'rejected'].includes(note.status)
     && (state.user.role === 'admin' || note.prepared_by === state.user.id);
-  const canRequestEdits = currentStage
-    && ['checker', 'verifier', 'accounts', 'approver', 'admin'].includes(state.user.role);
+  const canRequestEdits = myTurn && ['checker', 'verifier', 'accounts', 'approver', 'admin'].includes(state.user.role);
 
   return `
   <div class="grid-2">
@@ -2211,9 +2323,10 @@ function workflowTab(note) {
     <div class="card">
       <header><h3>Actions</h3></header>
       <div class="card-body">
+        ${myTurn ? '<div class="notice info">You can edit the note directly while your review step is open. Saved changes are attributed to you in the Change history appendix, and the approval workflow continues forward from your stage.</div>' : ''}
         ${note.edit_request_pending ? `<div class="notice warn"><strong>Edits were requested by ${esc(note.edit_request.requested_by_name)} (${esc(note.edit_request.requested_by_role)}) on ${fmtDateTime(note.edit_request.requested_at)}</strong>
           <p>${esc(note.edit_request.request_text)}</p>
-          <p class="muted">Update the requested information. On resubmission, all assigned reviewers will approve again, starting with Accounts.</p></div>` : ''}
+          <p class="muted">Update the requested information. On resubmission, all assigned reviewers will approve again, starting with Checker and Accounts together.</p></div>` : ''}
 
         ${canSubmit ? `
           ${note.readiness.canSubmit
@@ -2248,7 +2361,7 @@ function workflowTab(note) {
         ${!canSubmit && !myTurn ? `<p class="muted">
           ${note.status === 'approved' ? 'This note has been approved in full.'
             : note.status === 'draft' ? 'This note is still being prepared.'
-            : `This note is at the ${esc(STAGE_LABEL[currentStage] || note.status)} stage. There is nothing for you to do on it.`}</p>` : ''}
+            : `This note is at the ${esc(note.status === 'pending_check' ? 'Checker and Accounts' : STAGE_LABEL[currentStage] || note.status)} stage. There is nothing for you to do on it.`}</p>` : ''}
 
         ${['on_hold', 'rejected'].includes(note.status) && !note.edit_request_pending && (state.user.role === 'admin' || note.prepared_by === state.user.id)
           ? '<button class="btn wide" id="resume-note" style="margin-top:9px">Put it back into the flow</button>' : ''}
@@ -2269,17 +2382,19 @@ WIRE.workflow = (note) => {
     const byRole = (role) => state.users.filter((u) => u.role === role && u.is_active);
 
     openModal('Submit for approval', `
-      <p class="muted">Leave a stage unassigned and anyone holding that role can act on it.</p>
+      <p class="muted">Checker and Accounts review together. The Managing Director and Chairman approve in that order. Leave a stage unassigned and any eligible person at that stage can act.</p>
       <form id="submit-form">
-        ${['accounts', 'check', 'verify', 'approve'].map((stage) => `
+        ${['check', 'accounts', 'verify', 'approve_md', 'approve_chairman'].map((stage) => `
           <fieldset class="field assignment-field">
             <legend>${esc(STAGE_LABEL[stage])}</legend>
             <div class="assignment-options">
-              ${byRole(STAGE_ROLE[stage]).map((u) => `
+              ${byRole(STAGE_ROLE[stage]).filter((u) => stage === 'approve_md'
+                ? /managing director/i.test(`${u.designation || ''} ${u.full_name || ''}`)
+                : stage === 'approve_chairman' ? /chairman/i.test(`${u.designation || ''} ${u.full_name || ''}`) : true).map((u) => `
                 <label class="assignment-option">
                   <input type="checkbox" name="${stage}" value="${u.id}">
                   <span>${esc(u.full_name)}</span>
-                </label>`).join('') || '<p class="muted">No active users for this stage.</p>'}
+                </label>`).join('') || '<p class="muted">No active users with the required designation.</p>'}
             </div>
           </fieldset>`).join('')}
         <button class="btn primary wide" type="submit">Submit</button>
@@ -2288,9 +2403,13 @@ WIRE.workflow = (note) => {
     el('submit-form').addEventListener('submit', async (event) => {
       event.preventDefault();
       const assignments = {};
-      for (const stage of ['accounts', 'check', 'verify', 'approve']) {
+      for (const stage of ['check', 'accounts', 'verify', 'approve_md', 'approve_chairman']) {
         const selected = [...event.target.querySelectorAll(`input[name="${stage}"]:checked`)]
           .map((input) => Number(input.value));
+        if (['approve_md', 'approve_chairman'].includes(stage) && selected.length !== 1) {
+          toast(`Choose exactly one ${STAGE_LABEL[stage]}.`, 'bad');
+          return;
+        }
         if (selected.length) assignments[stage] = selected;
       }
       try {
@@ -2315,7 +2434,7 @@ WIRE.workflow = (note) => {
       return;
     }
     try {
-      await api.post(`/notes/${note.id}/request-edits`, { request_text: requestText });
+      await api.post(`/notes/${note.id}/request-edits`, { request_text: requestText, stage_type: currentStage });
       toast('Edits required. The note was returned to its preparer.', 'good');
       await reload();
     } catch (error) { showError(error); }
@@ -2361,10 +2480,10 @@ WIRE.workflow = (note) => {
  */
 const ROLE_GUIDE = [
   { value: 'preparer', label: 'Preparer (Purchase)', can: 'Creates notes, uploads and confirms quotations, selects the vendor, submits for approval.' },
-  { value: 'accounts', label: 'Accounts', can: 'First review stage. Verifies GST and PAN, confirms tax on every line, and sets TDS and TCS.' },
-  { value: 'checker', label: 'Checker', can: 'Second review stage, after Accounts. Approves, holds or rejects the note.' },
-  { value: 'verifier', label: 'Verifier', can: 'Third review stage, after the checkers.' },
-  { value: 'approver', label: 'Approver', can: 'Final approval. Chairman and Managing Director sit here.' },
+  { value: 'checker', label: 'Checker', can: 'Reviews and edits the note alongside Accounts, then approves, holds or rejects the Checker step.' },
+  { value: 'accounts', label: 'Accounts', can: 'Reviews alongside the Checker, verifies GST and PAN, confirms tax on every line, and sets TDS and TCS.' },
+  { value: 'verifier', label: 'Verifier', can: 'Reviews and edits after both Checker and Accounts have approved.' },
+  { value: 'approver', label: 'Approver', can: 'Managing Director approves first; Chairman approves last.' },
   { value: 'admin', label: 'Administrator', can: 'Everything above, plus creating users and resetting passwords.' },
 ];
 
