@@ -7,6 +7,7 @@
 // it.
 
 import { mountPayNotes } from './paynotes.js';
+import { mountDashboard } from './dashboard.js';
 
 const api = {
   async call(path, { method = 'GET', body, form } = {}) {
@@ -121,6 +122,14 @@ function offerLevel(note) {
   if (count === 2) return { key: 'limited', count, label: 'Only two offers — three is the norm' };
   return { key: 'single', count, label: count === 1 ? 'Single offer — needs a written justification' : 'No offers yet' };
 }
+
+/** The list's status: a note in payment says once it is fully paid. */
+const listStatusBadge = (note) => {
+  if (note.status === 'approved' && note.payment_status?.key === 'fully_paid') {
+    return `<span class="badge ${note.payment_status.ready ? 'approved' : 'hold'}">${esc(note.payment_status.ready ? 'Fully paid — to be closed' : 'Fully paid — original invoice awaited')}</span>`;
+  }
+  return statusBadge(note.status, note.edit_request_pending);
+};
 
 const statusBadge = (status, editRequestPending = false) =>
   `<span class="badge ${STATUS_CLASS[status] || 'draft'}">${esc(editRequestPending ? 'Edits required' : (STATUS_LABEL[status] || status))}</span>`;
@@ -245,8 +254,11 @@ function go(hash) {
 async function route() {
   if (!state.user) return;
 
-  const hash = location.hash.slice(1) || 'notes';
+  const hash = location.hash.slice(1) || 'dashboard';
   const [section, id, sub] = hash.split('/');
+  // Only a document view widens the page.
+  view().classList.remove('doc-wide');
+  document.body.classList.remove('doc-expanded');
 
   try {
     if (section === 'notes' && id) {
@@ -256,11 +268,13 @@ async function route() {
     } else if (section === 'paynotes') {
       await payNotes.renderList();
     } else if (section === 'paynote' && id) {
-      await payNotes.renderPayNote(Number(id));
+      await payNotes.renderPayNote(Number(id), sub);
     } else if (section === 'inbox') {
       await renderList({ inbox: true });
     } else if (section === 'masters') {
       await renderMasters();
+    } else if (section === 'dashboard') {
+      await dashboard.renderDashboard();
     } else {
       await renderList({});
     }
@@ -416,7 +430,7 @@ function listTable(notes, inbox) {
         <td>${esc(note.selected_vendor || '—')}</td>
         <td class="num">${money(note.basic_amount, 0)}</td>
         <td class="center">${note.quotation_count}</td>
-        <td>${statusBadge(note.status, note.edit_request_pending)}</td>
+        <td>${listStatusBadge(note)}</td>
       </tr>`).join('')}
     </tbody></table>`;
 }
@@ -581,7 +595,8 @@ async function renderNote(id, tab) {
   loading('Loading the note…');
   const { note } = await api.get(`/notes/${id}`);
   state.note = note;
-  state.tab = tab || 'details';
+  // Reviewers sign off the printed note, so anyone but its preparer opens on it.
+  state.tab = tab || (Number(note.prepared_by) === Number(state.user.id) ? 'details' : 'document');
 
   const unconfirmed = note.quotations.filter((q) => q.extraction_status === 'extracted').length;
   const unverifiedTax = note.items.filter((i) => !i.tax_verified).length;
@@ -592,6 +607,7 @@ async function renderNote(id, tab) {
   view().dataset.offers = offers.key;
 
   const tabs = [
+    { key: 'document', label: 'Document' },
     { key: 'details', label: 'Details' },
     { key: 'quotations', label: 'Quotations', count: note.quotations.length, alert: unconfirmed > 0 },
     { key: 'compare', label: 'Comparison' },
@@ -636,6 +652,8 @@ async function renderNote(id, tab) {
   el('download-package').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/notes/${note.id}/package`, `Approval-Note-${note.id}.zip`));
   el('edit-note-toggle')?.addEventListener('click', async () => {
     state.editModeNoteId = editing(note) ? null : note.id;
+    // There is nothing to edit on the preview, so editing starts on Details.
+    if (state.tab === 'document') { go(`#notes/${note.id}/details`); return; }
     await renderNote(note.id, state.tab);
   });
 
@@ -660,7 +678,11 @@ function readinessBanner(note) {
       Everything required is in place.</div>`;
   }
 
-  if (advisory.length) {
+  if (advisory.length && state.tab === 'document') {
+    // Kept to one line above the preview: reviewers can still open the list.
+    html += `<details class="notice amber advisory-fold"><summary><strong>${advisory.length} point${advisory.length === 1 ? '' : 's'} flagged while preparing</strong> — show</summary>
+      <ul>${advisory.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></details>`;
+  } else if (advisory.length) {
     html += `<div class="notice amber"><strong>Worth a look before you send it</strong>
       <ul>${advisory.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></div>`;
   }
@@ -673,6 +695,7 @@ function renderTab() {
   const note = state.note;
 
   const renderers = {
+    document: documentTab,
     details: detailsTab,
     quotations: quotationsTab,
     compare: compareTab,
@@ -682,6 +705,8 @@ function renderTab() {
     workflow: workflowTab,
   };
 
+  view().classList.remove('doc-wide');
+  document.body.classList.remove('doc-expanded');
   body.innerHTML = (renderers[state.tab] || detailsTab)(note);
   (WIRE[state.tab] || (() => {}))(note);
 }
@@ -723,6 +748,82 @@ const editable = (note) => ['approved', 'pending_closure', 'closed'].includes(no
     ? state.user.role === 'admin' || Number(note.prepared_by) === Number(state.user.id)
     : userHasWorkflowStep(note);
 const editing = (note) => editable(note) && Number(state.editModeNoteId) === Number(note.id);
+
+// --- Document --------------------------------------------------------------
+
+/**
+ * The note as it will be printed, with the decision panel beside it. Every
+ * approval level checks and signs this, so reviewers open the note here.
+ */
+function documentTab(note) {
+  return `
+  <div class="doc-review">
+    ${pdfPane(`/api/notes/${note.id}/document?inline=1`, 'Approval note')}
+    <aside class="doc-review-side">
+      <div class="card">
+        <header><h3>Decision</h3></header>
+        <div class="card-body">${workflowActions(note)}</div>
+      </div>
+      <div class="card">
+        <header><h3>Progress</h3></header>
+        <div class="card-body">${workflowProgress(note)}</div>
+      </div>
+    </aside>
+  </div>`;
+}
+
+WIRE.document = (note) => {
+  wirePdfPane();
+  wireWorkflowActions(note);
+};
+
+/**
+ * A printed document shown in the page, for reviewers to read before they
+ * decide. The page widens to give it room; it can also fill the window or
+ * open in a tab of its own.
+ */
+function pdfPane(src, title) {
+  view().classList.add('doc-wide');
+  return `
+    <div class="card doc-review-pdf" id="doc-review-pdf">
+      <div class="doc-review-bar">
+        <span class="muted">${esc(title)}</span>
+        <span class="spacer"></span>
+        <a class="btn small ghost" href="${src}" target="_blank" rel="noopener">Open in new tab</a>
+        <button class="btn small" type="button" id="doc-review-expand">Full screen</button>
+      </div>
+      <div class="doc-review-frame-wrap">
+        <div class="doc-review-loading" id="doc-review-loading"><span class="spinner"></span> Preparing the document…</div>
+        <iframe id="doc-review-frame" title="${esc(title)}" src="${src}#view=FitH&navpanes=0"></iframe>
+      </div>
+    </div>`;
+}
+
+function wirePdfPane() {
+  const frame = el('doc-review-frame');
+  const pane = el('doc-review-pdf');
+  const expand = el('doc-review-expand');
+  frame.addEventListener('load', () => {
+    const loadingNote = el('doc-review-loading');
+    if (!loadingNote) return;
+    // A failed build comes back as a JSON error rather than a PDF.
+    let failed = false;
+    try { failed = /json/.test(frame.contentDocument?.contentType || ''); } catch { /* the PDF viewer may not expose its document */ }
+    if (failed) loadingNote.textContent = 'The document could not be prepared. Try Download PDF, or check the other tabs.';
+    else loadingNote.remove();
+  });
+  const setExpanded = (on) => {
+    pane.classList.toggle('expanded', on);
+    document.body.classList.toggle('doc-expanded', on);
+    expand.textContent = on ? 'Close full screen' : 'Full screen';
+  };
+  expand.addEventListener('click', () => setExpanded(!pane.classList.contains('expanded')));
+  const onKey = (event) => {
+    if (!document.body.contains(pane)) { document.removeEventListener('keydown', onKey); return; }
+    if (event.key === 'Escape' && pane.classList.contains('expanded')) setExpanded(false);
+  };
+  document.addEventListener('keydown', onKey);
+}
 
 // --- Details ---------------------------------------------------------------
 
@@ -2398,21 +2499,35 @@ const STAGE_STATUS = {
   pending_check: 'check', pending_verify: 'verify', pending_accounts: 'accounts', pending_approval: 'approve_md',
 };
 
-function workflowTab(note) {
+/** Which stage the viewer would act at, and what they may do on the note now. */
+function workflowContext(note) {
   const activeStages = openApprovalStages(note);
   const currentStage = activeStages.find((stage) => state.user.role === 'admin' || STAGE_ROLE[stage] === state.user.role)
     || STAGE_STATUS[note.status];
   const myTurn = Boolean(currentStage && userHasWorkflowStep(note, [currentStage]));
-
   const canSubmit = ['draft', 'on_hold', 'rejected'].includes(note.status)
     && (state.user.role === 'admin' || note.prepared_by === state.user.id);
   const canRequestEdits = myTurn && ['checker', 'verifier', 'accounts', 'approver', 'admin'].includes(state.user.role);
+  return { currentStage, myTurn, canSubmit, canRequestEdits };
+}
 
+function workflowTab(note) {
   return `
   <div class="grid-2">
     <div class="card">
       <header><h3>Progress</h3></header>
-      <div class="card-body">
+      <div class="card-body">${workflowProgress(note)}</div>
+    </div>
+
+    <div class="card">
+      <header><h3>Actions</h3></header>
+      <div class="card-body">${workflowActions(note)}</div>
+    </div>
+  </div>`;
+}
+
+function workflowProgress(note) {
+  return `
         <ul class="timeline">
           <li><span class="dot approved"></span><div class="what">
             <b>Prepared</b> by ${esc(note.prepared_by_name || '—')}
@@ -2432,13 +2547,13 @@ function workflowTab(note) {
               ${step.comments ? `<div class="muted">${esc(step.comments)}</div>` : ''}
               <div class="when">${step.decided_at ? fmtDateTime(step.decided_at) : ''}</div>
             </div></li>`).join('')}
-        </ul>
-      </div>
-    </div>
+        </ul>`;
+}
 
-    <div class="card">
-      <header><h3>Actions</h3></header>
-      <div class="card-body">
+/** The decision panel, shared by the Workflow tab and the Document tab. */
+function workflowActions(note) {
+  const { currentStage, myTurn, canSubmit, canRequestEdits } = workflowContext(note);
+  return `
         ${myTurn ? '<div class="notice info">You can edit the note directly while your review step is open. Saved changes are attributed to you in the Change history appendix, and the approval workflow continues forward from your stage.</div>' : ''}
         ${note.edit_request_pending ? `<div class="notice warn"><strong>Edits were requested by ${esc(note.edit_request.requested_by_name)} (${esc(note.edit_request.requested_by_role)}) on ${fmtDateTime(note.edit_request.requested_at)}</strong>
           <p>${esc(note.edit_request.request_text)}</p>
@@ -2465,7 +2580,7 @@ function workflowTab(note) {
 
         ${myTurn ? `
           <h4>This note is waiting on you at the ${esc(STAGE_LABEL[currentStage].toLowerCase())} stage</h4>
-          ${currentStage === 'accounts' ? '<div class="notice info">The accounts checks must be complete before this can be approved.</div>' : ''}
+          ${currentStage === 'accounts' ? `<div class="notice info">The accounts checks must be complete before this can be approved. <a href="#notes/${note.id}/accounts">Open the Accounts tab →</a></div>` : ''}
           <div class="field"><span>Comments</span><textarea id="decision-comments" rows="3"></textarea></div>
           <div style="display:flex;gap:8px">
             <button class="btn good" data-decision="approved">Approve</button>
@@ -2488,13 +2603,13 @@ function workflowTab(note) {
           </div>` : ''}
 
         ${['on_hold', 'rejected'].includes(note.status) && !note.edit_request_pending && (state.user.role === 'admin' || note.prepared_by === state.user.id)
-          ? '<button class="btn wide" id="resume-note" style="margin-top:9px">Put it back into the flow</button>' : ''}
-      </div>
-    </div>
-  </div>`;
+          ? '<button class="btn wide" id="resume-note" style="margin-top:9px">Put it back into the flow</button>' : ''}`;
 }
 
-WIRE.workflow = (note) => {
+WIRE.workflow = (note) => wireWorkflowActions(note);
+
+function wireWorkflowActions(note) {
+  const { currentStage } = workflowContext(note);
   el('admin-approve-all')?.addEventListener('click', () => {
     const remaining = note.steps.filter((step) => ['pending', 'on_hold'].includes(step.decision));
     openModal('Approve on behalf of everyone remaining', `
@@ -2614,7 +2729,7 @@ WIRE.workflow = (note) => {
       await reload();
     } catch (error) { showError(error); }
   });
-};
+}
 
 // ---------------------------------------------------------------------------
 // Masters
@@ -2894,8 +3009,10 @@ async function renderMasters() {
 const payNotes = mountPayNotes({
   api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
   openModal, closeModal, downloadFile, STAGE_LABEL, STAGE_ROLE, signsAsSelf, debounce, truncate,
-  refreshInboxCount,
+  refreshInboxCount, pdfPane, wirePdfPane,
 });
+
+const dashboard = mountDashboard({ api, esc, money, go, state, view, loading, showError });
 
 // ---------------------------------------------------------------------------
 // Boot
