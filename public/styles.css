@@ -723,3 +723,15 @@ select.req-results option:checked { background: var(--navy); color: #fff; }
   .card { box-shadow: none; border-color: #999; }
   .card-body.tight { overflow: visible !important; }
 }
+
+/* Pay Notes: wide, horizontally scrolling tables keep their headings in place
+   (a sticky heading inside a scroll box would slide over the first row). */
+.table-scroll { overflow-x: auto; }
+.table-scroll table.data th { position: static; }
+
+/* Pay Note figures worked out automatically: the grey placeholder is the
+   calculation; a typed figure overrides it. */
+input.auto-field::placeholder { color: var(--muted, #6b7280); font-style: italic; opacity: 1; }
+input.auto-field:not(:placeholder-shown) { background: #fff8e6; border-color: #e5c07b; }
+fieldset.ld-box { border: 1px solid var(--line, #e5e7eb); border-radius: 8px; padding: 8px 14px 12px; margin: 10px 0; }
+fieldset.ld-box legend { font-weight: 600; padding: 0 6px; }

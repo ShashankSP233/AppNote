@@ -29,6 +29,8 @@ const TABLES = [
   'extraction_learning_runs', 'extraction_learning_weights', 'quotation_extraction_feedback',
   'vendor_reviews',
   'source_vendors', 'source_requisition_items', 'source_requisitions', 'source_sites', 'source_projects',
+  'closure_steps', 'pay_note_edit_requests', 'pay_note_comment_history', 'pay_note_steps',
+  'pay_note_payments', 'pay_note_items', 'pay_notes',
   'audit_log', 'workflow_comment_history', 'note_edit_requests', 'workflow_steps', 'accounts_review', 'payment_milestones',
   'note_items', 'comparison_values', 'comparison_criteria', 'quotation_files',
   'quotation_items', 'quotations', 'approval_notes', 'requisition_items',

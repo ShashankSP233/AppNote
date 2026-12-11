@@ -8,6 +8,7 @@ import {
   labelledBox, calloutBox, themed, ALIGN, BOX, GRID, NO_BORDER, COLOURS,
 } from './helpers.js';
 import { money, qty, amountInWords, formatDate, num } from '../domain.js';
+import { ldTermsText } from '../paynote-calc.js';
 
 const COMPANY = process.env.COMPANY_NAME || 'Dharti Dredging & Infrastructure Limited';
 
@@ -261,9 +262,10 @@ function termsBlock(note) {
   if (note.transport_charges) children.push(bullet(`Transportation Charges: ${note.transport_charges}`));
   if (note.payment_terms) children.push(bullet(`Payment Terms: ${note.payment_terms}`));
   if (note.delivery_terms) children.push(bullet(`Delivery/Dispatch: ${note.delivery_terms}`));
-  children.push(bullet(note.ld_applicable
-    ? `Liquidated damages (LD): Applicable${note.ld_days_after_activation != null ? ` after ${note.ld_days_after_activation} days from activation` : ''}${note.ld_percentage != null ? ` at ${note.ld_percentage}%` : ''}.`
-    : 'Liquidated damages (LD): Not applicable.'));
+  children.push(bullet(`Liquidated damages (LD): ${ldTermsText(note)}`));
+  if (note.accounts?.gst_hold) {
+    children.push(bullet(`GST on hold: GST of Rs. ${money(note.totals?.gstTotal)} is held from the invoice payment and released separately${note.accounts.gst_hold_remark ? ` (${note.accounts.gst_hold_remark})` : ''}.`));
+  }
   return children;
 }
 
@@ -298,11 +300,14 @@ function signatureBlock(note) {
   }];
 
   for (const step of note.steps) {
+    const assignee = step.step_type === 'accounts' && note.accounts?.workflow_reviewer_name
+      ? note.accounts.workflow_reviewer_name
+      : step.assignee_name || step.assignee_full_name || '';
     slots.push({
       role: stageLabel[step.step_type] || step.step_type,
-      name: step.step_type === 'accounts' && note.accounts?.workflow_reviewer_name
-        ? note.accounts.workflow_reviewer_name
-        : step.assignee_name || step.assignee_full_name || '',
+      // An administrator who approved in place of the assignee signs here.
+      name: step.override_by_name || assignee,
+      overrideFor: step.override_by_name ? assignee : null,
       decision: step.decision,
       at: step.decided_at,
     });
@@ -332,7 +337,9 @@ function signatureBlock(note) {
       row(group.map((slot) => {
         if (!slot) return cell('', { width: 25, borders: NO_BORDER });
         const runs = [text(slot.name || 'Name: __________________', { size: 9 })];
-        if (slot.decision === 'approved') {
+        if (slot.decision === 'approved' && slot.overrideFor !== null && slot.overrideFor !== undefined) {
+          runs.push(text(`\nAdmin override${slot.overrideFor ? ` for ${slot.overrideFor}` : ''}: ${workflowTimestamp(slot.at)}`, { size: 7.5, color: COLOURS.GOOD, break: 1 }));
+        } else if (slot.decision === 'approved') {
           runs.push(text(`\nApproved: ${workflowTimestamp(slot.at)}`, { size: 7.5, color: COLOURS.GOOD, break: 1 }));
         } else if (slot.decision === 'rejected' || slot.decision === 'on_hold') {
           const label = slot.decision === 'rejected' ? 'Rejected' : 'On hold';

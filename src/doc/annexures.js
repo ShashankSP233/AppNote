@@ -13,6 +13,7 @@ import {
   calloutBox, themed, image, externalPages, ALIGN, GRID, COLOURS,
 } from './helpers.js';
 import { money, qty, formatDate, num, round2, amountInWords } from '../domain.js';
+import { ldTermsText } from '../paynote-calc.js';
 import { shortTerms, shortDelivery } from '../comparison.js';
 import { storedPath } from '../middleware.js';
 
@@ -332,9 +333,7 @@ export function scheduleAnnexure(note, letter) {
   const { headCell, band } = themed(note);
   const children = [...annexureHeading(letter, 'Payment schedule')];
   const schedule = note.schedule;
-  const ldText = note.ld_applicable
-    ? `LD is applicable${note.ld_days_after_activation != null ? ` after ${note.ld_days_after_activation} days from activation` : ''}${note.ld_percentage != null ? ` at ${note.ld_percentage}%` : ''}.`
-    : 'LD is not applicable.';
+  const ldText = `LD: ${ldTermsText(note)}`;
 
   if (!schedule.rows.length) {
     children.push(calloutBox('No payment schedule has been entered on this note.', { tone: 'warn' }));

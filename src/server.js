@@ -10,6 +10,7 @@ import { notFound, errorHandler } from './middleware.js';
 import authRoutes from './routes/auth.js';
 import masterRoutes from './routes/masters.js';
 import noteRoutes from './routes/notes.js';
+import payNoteRoutes from './routes/paynotes.js';
 import quotationRoutes from './routes/quotations.js';
 import accountsRoutes from './routes/accounts.js';
 import documentRoutes from './routes/documents.js';
@@ -80,10 +81,21 @@ app.get('/api/health', async (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api', masterRoutes);
 app.use('/api/notes', noteRoutes);
+app.use('/api/paynotes', payNoteRoutes);
 app.use('/api', quotationRoutes);
 app.use('/api', accountsRoutes);
 app.use('/api', documentRoutes);
 app.use('/api/integrations', integrationRoutes);
+
+// The Pay Note arithmetic runs in the browser too, from the same file, so the
+// figures on screen are the figures saved. Only these pure modules are served.
+const SHARED_MODULES = new Set(['paynote-calc.js', 'domain.js']);
+app.get('/shared/:file', (req, res, next) => {
+  if (!SHARED_MODULES.has(req.params.file)) return next();
+  res.type('application/javascript');
+  res.set('Cache-Control', isProduction ? 'public, max-age=3600' : 'no-cache');
+  return res.sendFile(path.join(__dirname, req.params.file));
+});
 
 app.use(express.static(path.join(__dirname, '..', 'public'), {
   maxAge: isProduction ? '1h' : 0,

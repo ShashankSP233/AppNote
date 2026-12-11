@@ -6,6 +6,8 @@
 // every field editable, and nothing leaves that screen until a person confirms
 // it.
 
+import { mountPayNotes } from './paynotes.js';
+
 const api = {
   async call(path, { method = 'GET', body, form } = {}) {
     const options = { method, headers: {} };
@@ -92,7 +94,8 @@ const STATUS_LABEL = {
   pending_accounts: 'With accounts',
   pending_approval: 'With approvers',
   on_hold: 'On hold',
-  approved: 'Approved',
+  approved: 'Approved — in payment',
+  pending_closure: 'Closure sign-off',
   rejected: 'Rejected',
   closed: 'Closed',
 };
@@ -101,7 +104,7 @@ const STATUS_CLASS = {
   draft: 'draft',
   pending_check: 'pending', pending_verify: 'pending',
   pending_accounts: 'pending', pending_approval: 'pending',
-  on_hold: 'hold', approved: 'approved', rejected: 'rejected', closed: 'draft',
+  on_hold: 'hold', approved: 'approved', pending_closure: 'hold', rejected: 'rejected', closed: 'draft',
 };
 
 /**
@@ -248,6 +251,12 @@ async function route() {
   try {
     if (section === 'notes' && id) {
       await renderNote(Number(id), sub);
+    } else if (section === 'paynotes' && id) {
+      await payNotes.renderNotePayments(Number(id));
+    } else if (section === 'paynotes') {
+      await payNotes.renderList();
+    } else if (section === 'paynote' && id) {
+      await payNotes.renderPayNote(Number(id));
     } else if (section === 'inbox') {
       await renderList({ inbox: true });
     } else if (section === 'masters') {
@@ -326,10 +335,14 @@ async function start() {
 
 async function refreshInboxCount() {
   try {
-    const { notes } = await api.get('/notes/inbox');
+    const [{ notes }, payNoteCount] = await Promise.all([
+      api.get('/notes/inbox'),
+      payNotes.inboxCount().catch(() => 0),
+    ]);
+    const total = notes.length + payNoteCount;
     const badge = el('inbox-count');
-    badge.textContent = notes.length;
-    badge.hidden = notes.length === 0;
+    badge.textContent = total;
+    badge.hidden = total === 0;
   } catch { /* not critical */ }
 }
 
@@ -355,9 +368,11 @@ async function renderList({ inbox = false }) {
     </div>
     <div class="card">
       <div class="card-body tight" id="list-body">${listTable(notes, inbox)}</div>
-    </div>`;
+    </div>
+    ${inbox ? await payNotes.inboxSection().catch(() => '') : ''}`;
 
   el('new-note')?.addEventListener('click', newNoteDialog);
+  if (inbox) payNotes.wireInbox();
 
   el('search')?.addEventListener('input', debounce(async (event) => {
     const q = event.target.value.trim();
@@ -593,6 +608,7 @@ async function renderNote(id, tab) {
       ${statusBadge(note.status, note.edit_request_pending)}
       <div class="spacer"></div>
       ${editable(note) ? `<button class="btn ${editing(note) ? 'primary' : ''}" id="edit-note-toggle">${editing(note) ? 'Done editing' : 'Edit'}</button>` : ''}
+      ${['approved', 'pending_closure', 'closed'].includes(note.status) ? '<button class="btn primary" id="open-pay-notes">Pay Notes</button>' : ''}
       <button class="btn" id="download-pdf">Download PDF</button>
       <button class="btn" id="download-package">Download package (.zip)</button>
     </div>
@@ -615,6 +631,7 @@ async function renderNote(id, tab) {
   view().querySelectorAll('[data-tab]').forEach((button) => {
     button.addEventListener('click', () => go(`#notes/${note.id}/${button.dataset.tab}`));
   });
+  el('open-pay-notes')?.addEventListener('click', () => go(`#paynotes/${note.id}`));
   el('download-pdf').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/notes/${note.id}/document`, `Approval-Note-${note.id}.pdf`));
   el('download-package').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/notes/${note.id}/package`, `Approval-Note-${note.id}.zip`));
   el('edit-note-toggle')?.addEventListener('click', async () => {
@@ -701,7 +718,7 @@ const userHasWorkflowStep = (note, stageTypes = openApprovalStages(note)) => sta
   || note.steps.some((step) => stageTypes.includes(step.step_type)
     && REVIEW_ROLE[step.step_type] === state.user.role && step.decision === 'pending'
     && (step.assignee_id == null || Number(step.assignee_id) === Number(state.user.id)));
-const editable = (note) => ['approved', 'closed'].includes(note.status) ? false
+const editable = (note) => ['approved', 'pending_closure', 'closed'].includes(note.status) ? false
   : ['draft', 'on_hold', 'rejected'].includes(note.status)
     ? state.user.role === 'admin' || Number(note.prepared_by) === Number(state.user.id)
     : userHasWorkflowStep(note);
@@ -762,6 +779,14 @@ function detailsTab(note) {
                 <input id="ld-days" name="ld_days_after_activation" type="number" min="0" step="1" value="${esc(note.ld_days_after_activation ?? '')}" placeholder="If applicable"></div>
               <div class="field"><label for="ld-percentage">LD percentage (%)</label>
                 <input id="ld-percentage" name="ld_percentage" type="number" min="0" step="0.01" value="${esc(note.ld_percentage ?? '')}" placeholder="If applicable"></div>
+              <div class="field"><label for="ld-basis">LD % is charged</label>
+                <select id="ld-basis" name="ld_basis">
+                  <option value="per_week" ${(note.ld_basis || 'per_week') === 'per_week' ? 'selected' : ''}>Per week (or part week) of delay</option>
+                  <option value="per_day" ${note.ld_basis === 'per_day' ? 'selected' : ''}>Per day of delay</option>
+                  <option value="flat" ${note.ld_basis === 'flat' ? 'selected' : ''}>Once, if late at all</option>
+                </select></div>
+              <div class="field"><label for="ld-max">Maximum LD (%)</label>
+                <input id="ld-max" name="ld_max_percentage" type="number" min="0" step="0.01" value="${esc(note.ld_max_percentage ?? '')}" placeholder="No cap"></div>
             </div>
             ${locked ? '' : '<button class="btn primary" type="submit">Save</button>'}
           </form>
@@ -1894,7 +1919,7 @@ WIRE.items = (note) => {
 function accountsTab(note) {
   const isAccounts = ['accounts', 'admin'].includes(state.user.role);
   const isPreparer = state.user.role === 'preparer' && editing(note);
-  const canEdit = (isAccounts && !['approved', 'closed'].includes(note.status)) || isPreparer;
+  const canEdit = (isAccounts && !['approved', 'pending_closure', 'closed'].includes(note.status)) || isPreparer;
   const accounts = note.accounts || {};
   const accountsVerified = Boolean(accounts.workflow_reviewed_at && accounts.workflow_reviewer_name?.trim());
   const catalogue = state.taxCatalogue;
@@ -2009,6 +2034,11 @@ function accountsTab(note) {
             <div class="field"><span>Base ₹</span><input type="number" step="0.01" name="tcs_base" value="${accounts.tcs_base ?? note.totals.grandTotal}"></div>
           </div>
           <div class="field"><span>Remark</span><input name="tcs_remark" value="${esc(accounts.tcs_remark || '')}"></div>
+          <label style="display:block;margin:14px 0 8px">
+            <input type="checkbox" name="gst_hold" ${accounts.gst_hold ? 'checked' : ''}> Hold GST (₹${money(note.totals.gstTotal)}) until it is released</label>
+          <div class="field"><span>Why GST is held / when it is released</span>
+            <input name="gst_hold_remark" value="${esc(accounts.gst_hold_remark || '')}" placeholder="For example: released once the invoice reflects in GSTR-2B"></div>
+          <p class="muted" style="margin-top:-4px">Pay Notes for this note start with GST held on every invoice line; the preparer or Accounts can change it line by line there.</p>
           <div class="field"><span>Accounts remarks (printed on the note)</span>
             <textarea name="remarks">${esc(accounts.remarks || '')}</textarea></div>
           ${canEdit ? `<button class="btn primary" type="submit">${isPreparer ? 'Save prepared Accounts details' : 'Save'}</button>` : ''}
@@ -2018,12 +2048,13 @@ function accountsTab(note) {
         <div class="figure"><div class="label">Grand total</div><div class="value small">${money(deductions.grandTotal, 0)}</div></div>
         ${deductions.tds.applicable ? `<div class="figure warn"><div class="label">Less TDS</div><div class="value small">${money(deductions.tds.amount)}</div></div>` : ''}
         ${deductions.tcs.applicable ? `<div class="figure"><div class="label">Add TCS</div><div class="value small">${money(deductions.tcs.amount)}</div></div>` : ''}
+        ${accounts.gst_hold ? `<div class="figure warn"><div class="label">GST on hold</div><div class="value small">${money(note.totals.gstTotal)}</div></div>` : ''}
         <div class="figure good"><div class="label">Net payable</div><div class="value">${money(deductions.netPayable, 0)}</div></div>
       </div>
     </div>
   </div>
 
-  ${isAccounts && !['approved', 'closed'].includes(note.status) ? `<div class="card"><div class="card-body" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+  ${isAccounts && !['approved', 'pending_closure', 'closed'].includes(note.status) ? `<div class="card"><div class="card-body" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
     <button class="btn primary" id="accounts-verified">${accountsVerified ? 'Update verifying person' : 'Accounts verified'}</button>
     <span class="muted">${accountsVerified ? `Confirmed by ${esc(accounts.workflow_reviewer_name)}. Any saved Accounts change clears this confirmation.` : 'This confirms the Accounts review and supplies the signer name.'}</span>
   </div></div>` : ''}
@@ -2140,6 +2171,7 @@ WIRE.accounts = (note) => {
       ...deduction,
       tds_applicable: event.target.tds_applicable.checked,
       tcs_applicable: event.target.tcs_applicable.checked,
+      gst_hold: event.target.gst_hold.checked,
       gst_number_checked: Boolean(checks.gst_number_checked),
       pan_number_checked: Boolean(checks.pan_number_checked),
       bank_details_checked: Boolean(checks.bank_details_checked),
@@ -2182,7 +2214,7 @@ function scheduleTab(note) {
         </tr></thead>
         <tbody id="milestones-body">
           ${schedule.rows.map((m, index) => milestoneRow(m, index, locked,
-            index === schedule.rows.length - 1, note.deductions.tds.applicable || note.deductions.tcs.applicable)).join('')}
+            note.deductions.tds.applicable || note.deductions.tcs.applicable)).join('')}
         </tbody>
         <tfoot>
           <tr><td colspan="8" class="right">Gross scheduled</td>
@@ -2206,7 +2238,7 @@ function scheduleTab(note) {
     ${schedule.warnings.map(esc).join(' ')}</div>` : ''}</div>`;
 }
 
-function milestoneRow(m, index, locked, isFinalSettlement = false, hasDeductions = false) {
+function milestoneRow(m, index, locked, hasDeductions = false) {
   const attrs = locked ? 'disabled' : '';
   const percentAttrs = locked || m.basis === 'balance_gst' ? 'disabled' : '';
   return `<tr data-milestone>
@@ -2224,9 +2256,9 @@ function milestoneRow(m, index, locked, isFinalSettlement = false, hasDeductions
     <td class="shrink"><input name="fixed_amount" type="number" step="0.01" style="width:100px" value="${m.fixed_amount ?? ''}" ${attrs}></td>
     <td class="shrink center"><input name="is_retention" type="checkbox" ${m.is_retention ? 'checked' : ''} ${attrs}></td>
     <td class="num shrink"><span data-milestone-amount>${money(m.amount)}</span>
-      <small class="muted" data-milestone-tax>${isFinalSettlement
+      <small class="muted" data-milestone-tax>${hasDeductions
         ? `Gross ${money(m.grossAmount ?? m.amount)} · TDS −${money(m.tdsAmount || 0)} · TCS +${money(m.tcsAmount || 0)}`
-        : `Gross ${money(m.grossAmount ?? m.amount)}${hasDeductions ? ' · TDS/TCS at final payment' : ''}`}</small></td>
+        : `Gross ${money(m.grossAmount ?? m.amount)}`}</small></td>
     <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-milestone>✕</button>'}</td>
   </tr>`;
 }
@@ -2264,9 +2296,10 @@ WIRE.schedule = (note) => {
       allocatedTcs = cumulativeTcs;
       const amount = Math.round((gross[index] - tds + tcs) * 100) / 100;
       tr.querySelector('[data-milestone-amount]').textContent = money(amount);
-      tr.querySelector('[data-milestone-tax]').textContent = finalSettlement
+      // TDS and TCS are spread over the milestones in proportion, as the server does.
+      tr.querySelector('[data-milestone-tax]').textContent = hasDeductions
         ? `Gross ${money(gross[index])} · TDS −${money(tds)} · TCS +${money(tcs)}`
-        : `Gross ${money(gross[index])}${hasDeductions ? ' · TDS/TCS at final payment' : ''}`;
+        : `Gross ${money(gross[index])}`;
       scheduled += amount;
     });
     scheduled = Math.round(scheduled * 100) / 100;
@@ -2390,6 +2423,7 @@ function workflowTab(note) {
               <b>${esc(STAGE_LABEL[step.step_type] || step.step_type)}</b>
               — ${esc(step.step_type === 'accounts' && note.accounts?.workflow_reviewer_name
                 ? note.accounts.workflow_reviewer_name : step.assignee_name || 'anyone holding the role')}
+              ${step.override_by_name ? `<span class="badge hold" title="Approved by an administrator in place of the assignee">admin override · ${esc(step.override_by_name)}</span>` : ''}
               ${note.edit_request_pending && step.decision === 'pending'
                 ? '<span class="badge hold">awaiting edits</span>'
                 : step.decision !== 'pending'
@@ -2441,9 +2475,17 @@ function workflowTab(note) {
         ` : ''}
 
         ${!canSubmit && !myTurn ? `<p class="muted">
-          ${note.status === 'approved' ? 'This note has been approved in full.'
+          ${note.status === 'approved' ? `This note has been approved in full and is now in payment. <a href="#paynotes/${note.id}">Open its Pay Notes →</a>`
+            : note.status === 'pending_closure' ? `All payments are done and the note is in closure sign-off. <a href="#paynotes/${note.id}">Open its Pay Notes →</a>`
+            : note.status === 'closed' ? `This note is closed. <a href="#paynotes/${note.id}">See its Pay Notes →</a>`
             : note.status === 'draft' ? 'This note is still being prepared.'
             : `This note is at the ${esc(note.status === 'pending_check' ? 'Checker and Accounts' : STAGE_LABEL[currentStage] || note.status)} stage. There is nothing for you to do on it.`}</p>` : ''}
+
+        ${state.user.role === 'admin' && ['pending_check', 'pending_verify', 'pending_approval', 'on_hold'].includes(note.status) && !note.edit_request_pending ? `
+          <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px">
+            <button class="btn wide" id="admin-approve-all">Approve on behalf of everyone remaining (admin)</button>
+            <p class="muted" style="margin-top:6px">Marks every open step approved and completes the note. Each of those signatures shows your name as an admin override.</p>
+          </div>` : ''}
 
         ${['on_hold', 'rejected'].includes(note.status) && !note.edit_request_pending && (state.user.role === 'admin' || note.prepared_by === state.user.id)
           ? '<button class="btn wide" id="resume-note" style="margin-top:9px">Put it back into the flow</button>' : ''}
@@ -2453,6 +2495,32 @@ function workflowTab(note) {
 }
 
 WIRE.workflow = (note) => {
+  el('admin-approve-all')?.addEventListener('click', () => {
+    const remaining = note.steps.filter((step) => ['pending', 'on_hold'].includes(step.decision));
+    openModal('Approve on behalf of everyone remaining', `
+      <form id="admin-approve-form">
+        <p>This approves the note in place of:</p>
+        <ul>${remaining.map((step) => `<li>${esc(STAGE_LABEL[step.step_type] || step.step_type)} — ${esc(step.assignee_name || 'anyone holding the role')}</li>`).join('')}</ul>
+        <p class="muted">Their signatures will show <b>${esc(state.user.full_name)}</b> as an admin override, and the note moves straight to payment.</p>
+        <div class="field"><span>Reason (recorded in the history)</span>
+          <textarea name="comments" rows="2" placeholder="For example: approved in the meeting of 11 December; signatures taken on paper."></textarea></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button class="btn" type="button" id="admin-approve-cancel">Cancel</button>
+          <button class="btn good" type="submit">Approve for everyone</button>
+        </div>
+      </form>`);
+    el('admin-approve-cancel').addEventListener('click', closeModal);
+    el('admin-approve-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        await api.post(`/notes/${note.id}/admin-approve-all`, { comments: event.target.comments.value });
+        closeModal();
+        toast('Approved on behalf of everyone remaining.', 'good');
+        await reload();
+      } catch (error) { showError(error); }
+    });
+  });
+
   el('submit-note')?.addEventListener('click', () => {
     if (note.edit_request_pending) {
       api.post(`/notes/${note.id}/submit`, {}).then(async () => {
@@ -2818,6 +2886,16 @@ async function renderMasters() {
   wireUsers();
 
 }
+
+// ---------------------------------------------------------------------------
+// Pay Notes (public/paynotes.js)
+// ---------------------------------------------------------------------------
+
+const payNotes = mountPayNotes({
+  api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
+  openModal, closeModal, downloadFile, STAGE_LABEL, STAGE_ROLE, signsAsSelf, debounce, truncate,
+  refreshInboxCount,
+});
 
 // ---------------------------------------------------------------------------
 // Boot
