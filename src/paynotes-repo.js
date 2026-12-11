@@ -378,9 +378,11 @@ function financialYearBounds(date) {
 }
 
 /**
- * Purchases from this note's vendor already on Pay Notes this financial
- * year (invoice Pay Notes, any approval note), for the 194Q threshold. The
- * seller is matched on PAN, or on name when no PAN is known.
+ * Purchases (bill + freight, before GST) from this note's vendor on earlier
+ * Pay Notes this financial year (invoice Pay Notes, any approval note), for
+ * the 194Q threshold. "Earlier" is by Pay Note date, then by creation, so two
+ * Pay Notes never both count each other. The seller is matched on PAN, or on
+ * name when no PAN is known.
  */
 export async function purchasesThisYear(header, note) {
   const vendor = note.selected_quotation || {};
@@ -388,16 +390,17 @@ export async function purchasesThisYear(header, note) {
   if (!pan && !vendor.vendor_name) return 0;
   const [from, to] = financialYearBounds(header.pay_note_date);
   const row = await one(
-    `SELECT COALESCE(SUM(p.bill_total), 0) AS total
+    `SELECT COALESCE(SUM(p.bill_total + p.freight_total), 0) AS total
        FROM pay_notes p
        JOIN approval_notes n ON n.id = p.note_id
        JOIN quotations q ON q.id = n.selected_quotation_id
       WHERE p.id <> $1 AND p.status NOT IN ('cancelled','rejected')
         AND p.kind <> 'gst_release' AND NOT p.is_advance
         AND p.pay_note_date BETWEEN $2 AND $3
+        AND (p.pay_note_date < $6::date OR (p.pay_note_date = $6::date AND ($1 = 0 OR p.id < $1)))
         AND (($4::text IS NOT NULL AND UPPER(COALESCE(NULLIF(q.vendor_pan, ''), SUBSTRING(q.vendor_gstin FROM 3 FOR 10))) = $4)
           OR ($4::text IS NULL AND LOWER(q.vendor_name) = LOWER($5)))`,
-    [Number(header.id) || 0, from, to, pan, vendor.vendor_name || ''],
+    [Number(header.id) || 0, from, to, pan, vendor.vendor_name || '', isoDate(header.pay_note_date) || isoDate(new Date())],
   );
   return num(row?.total);
 }

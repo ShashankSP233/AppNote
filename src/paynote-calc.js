@@ -7,7 +7,10 @@
 //   GST           = bill × GST rate
 //   TDS           = TDS base × TDS rate; the base is the bill, or for 194Q
 //                   only the part above the yearly ₹50 lakh threshold
-//   freight       = at actuals; its GST and TDS default to the line's rates
+//   freight       = at actuals; its GST and TDS default to the line's rates.
+//                   Under 194Q freight is part of the purchase value, so it
+//                   uses up the threshold after the bill and bears TDS only
+//                   on what lies above it
 //   total payable = bill + GST + freight + freight GST   (before any deduction)
 //   GST on hold   = all the line's GST (and freight GST) when the line is
 //                   marked to hold GST, unless a smaller amount is typed
@@ -42,7 +45,7 @@ export function autoBill(line) {
  * Works out every derived figure on one line. `autoTdsBase` is the base the
  * Pay Note worked out for this line (194Q); without it TDS is on the bill.
  */
-export function computeLine(line = {}, { autoTdsBase = null } = {}) {
+export function computeLine(line = {}, { autoTdsBase = null, autoFreightTdsBase = null } = {}) {
   const quantity = num(line.quantity, 1);
   const rate = num(line.rate, 0);
   const billAuto = autoBill(line);
@@ -61,7 +64,8 @@ export function computeLine(line = {}, { autoTdsBase = null } = {}) {
   const freightGstRate = given(line.freight_gst_rate_override) ?? gstRate;
   const freightTdsRate = given(line.freight_tds_rate_override) ?? tdsRate;
   const freightGst = freightAmount ? percent(freightAmount, freightGstRate) : 0;
-  const freightTds = freightAmount ? percent(freightAmount, freightTdsRate) : 0;
+  const freightTdsBase = autoFreightTdsBase === null ? freightAmount : round2(Math.min(Math.max(0, autoFreightTdsBase), freightAmount));
+  const freightTds = freightTdsBase ? percent(freightTdsBase, freightTdsRate) : 0;
 
   const grossAmount = round2(billAmount + gstAmount + freightAmount + freightGst);
   // Held GST: all of it when the line is marked, or the amount typed; never
@@ -93,6 +97,7 @@ export function computeLine(line = {}, { autoTdsBase = null } = {}) {
     freight_gst: freightGst,
     freight_tds_rate_override: given(line.freight_tds_rate_override),
     freight_tds_rate: freightTdsRate,
+    freight_tds_base: freightTdsBase,
     freight_tds: freightTds,
     hold_gst: holdGst,
     gst_on_hold_auto: holdGst ? gstHeldMax : 0,
@@ -157,17 +162,22 @@ export function computeLd({
  * `advanceAdjusted` alone is still accepted, as a typed advance.
  */
 export function computePayNote(lines = [], context = {}) {
-  // 194Q: TDS only on the purchases above the threshold, taken line by line.
-  let thresholdLeft = context.tds194q
-    ? Math.max(0, TDS_194Q_THRESHOLD - num(context.tds194q.prior)) : null;
+  // 194Q: purchases from the seller this year are counted up to ₹50 lakh with
+  // no TDS; only what lies above it bears TDS. The threshold is used up line
+  // by line, the bill first and then its freight (both before GST).
+  const thresholdStart = context.tds194q
+    ? Math.max(0, round2(TDS_194Q_THRESHOLD - num(context.tds194q.prior))) : null;
+  let thresholdLeft = thresholdStart;
+  const take = (value) => {
+    const base = round2(Math.max(0, value - thresholdLeft));
+    thresholdLeft = Math.max(0, round2(thresholdLeft - value));
+    return base;
+  };
   const computed = lines.map((line) => {
-    let autoTdsBase = null;
-    if (thresholdLeft !== null && is194Q(line.tds_section)) {
-      const bill = given(line.bill_override) ?? autoBill(line);
-      autoTdsBase = round2(Math.max(0, bill - thresholdLeft));
-      thresholdLeft = Math.max(0, round2(thresholdLeft - bill));
-    }
-    return computeLine(line, { autoTdsBase });
+    if (thresholdLeft === null || !is194Q(line.tds_section)) return computeLine(line);
+    const autoTdsBase = take(given(line.bill_override) ?? autoBill(line));
+    const autoFreightTdsBase = take(round2(num(line.freight_amount, 0)));
+    return computeLine(line, { autoTdsBase, autoFreightTdsBase });
   });
   const sum = (key) => round2(computed.reduce((total, line) => total + num(line[key]), 0));
   const net = sum('net_payable');
@@ -223,6 +233,13 @@ export function computePayNote(lines = [], context = {}) {
       advance_adjusted: advance,
       ld,
       ld_amount: ldDeducted,
+      // 194Q: purchases counted before this Pay Note and the threshold left.
+      tds_194q: thresholdStart === null ? null : {
+        threshold: TDS_194Q_THRESHOLD,
+        prior: round2(num(context.tds194q.prior)),
+        threshold_left_before: thresholdStart,
+        threshold_left_after: thresholdLeft,
+      },
       amount_payable: round2(net - advance - ldDeducted),
     },
   };
