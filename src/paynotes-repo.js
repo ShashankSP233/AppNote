@@ -4,7 +4,7 @@ import { one, many } from './db.js';
 import { loadNote, effectiveGstRate, lineAmount } from './notes-repo.js';
 import { num, round2, panFromGstin } from './domain.js';
 import {
-  computePayNote, paymentLedger, paymentStatus, varianceReasons, ldTermsText, is194Q, TOLERANCE,
+  computePayNote, paymentLedger, paymentStatus, varianceReasons, ldTermsText, is194Q, TOLERANCE, originalsAwaited,
 } from './paynote-calc.js';
 import { suggestedAssignments } from './workflow-engine.js';
 
@@ -50,13 +50,16 @@ export async function paymentSummary(note, payNotes = null) {
   });
 
   const openPayNotes = list.filter((p) => OPEN_PAY_NOTE.includes(p.status));
+  const awaited = originalsAwaited(list).map((p) => ({ id: p.id, pay_note_no: p.pay_note_no }));
   return {
     ledger,
     status,
     milestones,
     pay_notes: list,
-    can_request_closure: note.status === 'approved' && !openPayNotes.length,
     open_pay_notes: openPayNotes.length,
+    // Accounts closes the note once nothing is open and every original invoice is in.
+    originals_awaited: awaited,
+    can_close: ['approved', 'pending_closure'].includes(note.status) && !openPayNotes.length && !awaited.length,
   };
 }
 
@@ -76,6 +79,8 @@ export async function listPaymentNotes({ search = null, status = null } = {}) {
             COALESCE(ar.net_payable, ar.grand_total) AS approved_net,
             COALESCE(ar.grand_total, 0) AS approved_gross,
             (SELECT COUNT(*) FROM pay_notes p WHERE p.note_id = n.id AND p.status NOT IN ('cancelled','rejected'))::int AS pay_note_count,
+            (SELECT COUNT(*) FROM pay_notes p WHERE p.note_id = n.id AND p.status NOT IN ('cancelled','rejected')
+                AND p.kind <> 'gst_release' AND NOT p.is_advance AND p.hard_copy_received_on IS NULL)::int AS originals_awaited,
             (SELECT COALESCE(SUM(pp.amount), 0) FROM pay_note_payments pp JOIN pay_notes p ON p.id = pp.pay_note_id
               WHERE p.note_id = n.id AND p.status NOT IN ('cancelled','rejected')) AS paid,
             (SELECT COALESCE(SUM(p.ld_amount), 0) FROM pay_notes p
@@ -101,7 +106,11 @@ export async function listPaymentNotes({ search = null, status = null } = {}) {
     if (row.status === 'closed') status = { key: 'closed', label: row.short_closed ? 'Short-closed' : 'Closed' };
     else if (row.status === 'pending_closure') status = { key: 'pending_closure', label: 'Closure sign-off' };
     else if (!row.pay_note_count) status = { key: 'not_started', label: 'Not started' };
-    else if (balance <= TOLERANCE && num(row.in_flight) <= TOLERANCE) status = { key: 'fully_paid', label: 'Fully paid' };
+    else if (balance <= TOLERANCE && num(row.in_flight) <= TOLERANCE) {
+      status = row.originals_awaited
+        ? { key: 'fully_paid', label: 'Fully paid — original invoice awaited', ready: false }
+        : { key: 'fully_paid', label: 'Fully paid — ready to close', ready: true };
+    }
     else status = { key: 'in_progress', label: 'In progress' };
     return {
       ...row,

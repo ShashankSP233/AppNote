@@ -122,6 +122,14 @@ function offerLevel(note) {
   return { key: 'single', count, label: count === 1 ? 'Single offer — needs a written justification' : 'No offers yet' };
 }
 
+/** The list's status: a note in payment says once it is fully paid. */
+const listStatusBadge = (note) => {
+  if (note.status === 'approved' && note.payment_status?.key === 'fully_paid') {
+    return `<span class="badge ${note.payment_status.ready ? 'approved' : 'hold'}">${esc(note.payment_status.ready ? 'Fully paid — to be closed' : 'Fully paid — original invoice awaited')}</span>`;
+  }
+  return statusBadge(note.status, note.edit_request_pending);
+};
+
 const statusBadge = (status, editRequestPending = false) =>
   `<span class="badge ${STATUS_CLASS[status] || 'draft'}">${esc(editRequestPending ? 'Edits required' : (STATUS_LABEL[status] || status))}</span>`;
 
@@ -416,7 +424,7 @@ function listTable(notes, inbox) {
         <td>${esc(note.selected_vendor || '—')}</td>
         <td class="num">${money(note.basic_amount, 0)}</td>
         <td class="center">${note.quotation_count}</td>
-        <td>${statusBadge(note.status, note.edit_request_pending)}</td>
+        <td>${listStatusBadge(note)}</td>
       </tr>`).join('')}
     </tbody></table>`;
 }

@@ -28,7 +28,6 @@ export function mountPayNotes(ctx) {
   };
   const KIND_LABEL = { milestone: 'Scheduled', unscheduled: 'Unscheduled', gst_release: 'GST release' };
   const STAGES = ['check', 'accounts', 'verify', 'approve_md', 'approve_chairman'];
-  const CLOSURE_STAGES = ['accounts', 'approve_md', 'approve_chairman'];
   const CLOSURE_LABEL = { accounts: 'Accounts', approve_md: 'Managing Director', approve_chairman: 'Chairman' };
 
   const pnBadge = (status, editsRequested = false) => {
@@ -169,7 +168,7 @@ export function mountPayNotes(ctx) {
         <div class="card-body tight">${payNotesTable(summary.pay_notes)}</div>
       </div>
 
-      ${closureCard(data, isPreparer)}`;
+      ${closureCard(data)}`;
 
     el('back-list').addEventListener('click', () => go('#paynotes'));
     el('open-note').addEventListener('click', () => go(`#notes/${note.id}/workflow`));
@@ -235,7 +234,7 @@ export function mountPayNotes(ctx) {
     if (!list.length) return '<div class="empty"><p>No Pay Notes raised yet.</p></div>';
     return `<table class="data">
       <thead><tr><th>Pay Note</th><th>Date</th><th>Type</th><th>Description</th><th class="right">To pay</th>
-        <th class="right">Paid</th><th>Status</th></tr></thead>
+        <th class="right">Paid</th><th>Status</th><th>Original invoice</th></tr></thead>
       <tbody>${list.map((p) => `<tr data-pay-note="${p.id}" class="clickable">
         <td class="mono nowrap">${esc(shortNo(p.pay_note_no))}</td>
         <td class="nowrap">${fmtDate(p.pay_note_date)}</td>
@@ -244,10 +243,20 @@ export function mountPayNotes(ctx) {
         <td class="num">${money(p.amount_payable)}</td>
         <td class="num">${n(p.paid_amount) ? money(p.paid_amount) : '—'}</td>
         <td>${pnBadge(p.status)}</td>
+        <td>${originalInvoiceCell(p)}</td>
       </tr>`).join('')}</tbody></table>`;
   }
 
-  function closureCard(data, isPreparer) {
+  /** Advances and GST releases have no invoice of their own. */
+  const hasInvoice = (p) => !p.is_advance && p.kind !== 'gst_release';
+  function originalInvoiceCell(p) {
+    if (!hasInvoice(p) || ['cancelled', 'rejected'].includes(p.status)) return '<span class="muted">—</span>';
+    return p.hard_copy_received_on
+      ? `<span class="badge good">Received ${fmtDate(p.hard_copy_received_on)}</span>`
+      : '<span class="badge hold">Awaited</span>';
+  }
+
+  function closureCard(data) {
     const { note, summary } = data;
     if (!note.in_payment_phase) return '';
     const ledger = summary.ledger;
@@ -255,7 +264,7 @@ export function mountPayNotes(ctx) {
 
     if (note.status === 'closed') {
       return `<div class="card"><header><h2>Closed</h2></header><div class="card-body">
-        <p>This approval note was ${note.short_closed ? '<b>short-closed</b>' : 'closed'} on ${fmtDateTime(note.closed_at)}.</p>
+        <p>This approval note was ${note.short_closed ? '<b>short-closed</b>' : 'closed'} on ${fmtDateTime(note.closed_at)}${note.closed_by_name ? ` by ${esc(note.closed_by_name)}` : ''}.</p>
         ${note.closure_reason ? `<p class="muted">Reason: ${esc(note.closure_reason)}</p>` : ''}
         ${closureTimeline(data.closure_steps)}</div></div>`;
     }
@@ -273,13 +282,24 @@ export function mountPayNotes(ctx) {
       </div></div>`;
     }
 
-    if (!isPreparer) return '';
+    // Accounts makes the payments and closes the note, once every Pay Note is
+    // finished and the original of every invoice has been received.
+    const awaited = summary.originals_awaited || [];
+    const checks = [
+      [!summary.open_pay_notes, summary.open_pay_notes ? `${summary.open_pay_notes} Pay Note(s) still open: finish, cancel or delete them.` : 'Every Pay Note is paid or closed.'],
+      [!awaited.length, awaited.length ? `Original invoice awaited for ${awaited.map((p) => `<a href="#paynote/${p.id}">${esc(shortNo(p.pay_note_no))}</a>`).join(', ')}.` : 'Original invoices received for every invoice Pay Note.'],
+      [!owed, owed ? `₹${money(ledger.balance)} is still unpaid${ledger.gst_hold_outstanding ? `, including ₹${money(ledger.gst_hold_outstanding)} of GST on hold` : ''}: closing now records a short-close.` : 'Nothing is left to pay.'],
+    ];
+    const list = `<ul class="checklist">${checks.map(([ok, label]) => `<li class="${ok ? 'ok' : 'todo'}">${ok ? '✓' : '•'} ${label}</li>`).join('')}</ul>`;
+    if (!data.can_close_role) {
+      return `<div class="card"><header><h2>Closing the approval note</h2></header><div class="card-body">
+        ${list}<p class="muted">Accounts closes the note once the payments are complete and the original invoices are in.</p></div></div>`;
+    }
     return `<div class="card"><header><h2>Close this approval note</h2></header><div class="card-body">
-      ${summary.open_pay_notes ? `<p class="muted">${summary.open_pay_notes} Pay Note(s) are still open. Finish, cancel or delete them before closing.</p>`
-        : `${owed ? `<div class="notice warn">₹${money(ledger.balance)} is still unpaid${ledger.gst_hold_outstanding ? `, including ₹${money(ledger.gst_hold_outstanding)} of GST on hold` : ''}. Closing now records a short-close.</div>
-            <div class="field"><span>Reason for closing short</span><textarea id="closure-reason" rows="2"></textarea></div>`
-          : '<p>All payments are made. Send the note for its final sign-off by Accounts, the Managing Director and the Chairman.</p>'}
-          <button class="btn primary" id="request-closure">Send for closure sign-off</button>`}
+      ${list}
+      ${summary.can_close ? `${owed ? '<div class="field"><span>Reason for closing short</span><textarea id="closure-reason" rows="2"></textarea></div>' : ''}
+        <button class="btn primary" id="close-note">${owed ? 'Short-close the approval note' : 'Close the approval note'}</button>`
+        : '<p class="muted">The note can be closed once the points above are done.</p>'}
     </div></div>`;
   }
 
@@ -294,20 +314,16 @@ export function mountPayNotes(ctx) {
 
   function wireClosure(data) {
     const noteId = data.note.id;
-    el('request-closure')?.addEventListener('click', () => {
-      const reason = el('closure-reason')?.value || undefined;
-      assignmentDialog({
-        title: 'Send for closure sign-off',
-        intro: 'Accounts confirms the payments, then the Managing Director and the Chairman close the note.',
-        stages: CLOSURE_STAGES,
-        labels: CLOSURE_LABEL,
-        suggested: data.closure_suggested_assignments,
-        onSubmit: async (assignments) => {
-          await api.post(`/paynotes/note/${noteId}/request-closure`, { assignments, reason });
-          toast('Sent for closure sign-off.', 'good');
-          await renderNotePayments(noteId);
-        },
-      });
+    el('close-note')?.addEventListener('click', async () => {
+      const reason = el('closure-reason')?.value.trim() || undefined;
+      if (el('closure-reason') && !reason) { toast('Give the reason for closing the note short.', 'bad'); return; }
+      if (!window.confirm(reason ? 'Short-close this approval note? This cannot be undone here.' : 'Close this approval note? This cannot be undone here.')) return;
+      try {
+        await api.post(`/paynotes/note/${noteId}/close`, { reason });
+        toast('Approval note closed.', 'good');
+        await renderNotePayments(noteId);
+        ctx.refreshInboxCount();
+      } catch (error) { showError(error); }
     });
     view().querySelectorAll('[data-closure]').forEach((button) => button.addEventListener('click', async () => {
       try {
@@ -408,7 +424,8 @@ export function mountPayNotes(ctx) {
         ${workflowCard(pn, preparerEdits, myTurn)}
         ${ledgerCard(pn)}
       </div>
-      ${['pending_payment', 'paid'].includes(pn.status) ? paymentCard(pn, canPay) : ''}`;
+      ${['pending_payment', 'paid'].includes(pn.status) ? paymentCard(pn, canPay) : ''}
+      ${originalInvoiceCard(pn)}`;
 
     el('back-note').addEventListener('click', () => go(`#paynotes/${pn.note_id}`));
     el('download-pn').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/paynotes/${pn.id}/document`, `Pay-Note-${pn.id}.pdf`));
@@ -418,6 +435,7 @@ export function mountPayNotes(ctx) {
     wireAccounts(pn);
     wireWorkflow(pn);
     wirePayments(pn);
+    wireOriginalInvoice(pn);
   }
 
   const refresh = (id) => renderPayNote(id);
@@ -1012,6 +1030,48 @@ export function mountPayNotes(ctx) {
     </div></div>`;
   }
 
+  /**
+   * The original (hard copy) invoice. Payment runs on the soft copy; Accounts
+   * records the original when it arrives, and the approval note can be closed
+   * only once every original is in.
+   */
+  function originalInvoiceCard(pn) {
+    if (!hasInvoice(pn) || ['cancelled', 'rejected'].includes(pn.status)) return '';
+    const canMark = ['accounts', 'admin'].includes(state.user.role) && pn.note.status !== 'closed';
+    const received = pn.hard_copy_received_on;
+    return `<div class="card"><header><h2>Original invoice (hard copy)</h2></header><div class="card-body">
+      ${received
+        ? `<p><span class="badge good">Received</span> on <b>${fmtDate(received)}</b>${pn.hard_copy_received_name ? `, recorded by ${esc(pn.hard_copy_received_name)}` : ''}.</p>
+           ${pn.hard_copy_remark ? `<p class="muted">${esc(pn.hard_copy_remark)}</p>` : ''}
+           ${canMark ? '<button class="btn small ghost" id="original-unmark">Not received after all</button>' : ''}`
+        : `<p><span class="badge hold">Awaited</span> Payment can go ahead on the soft copy; the approval note cannot be closed until Accounts receives the original.</p>
+           ${canMark ? `<form id="original-form" class="field-row" style="flex-wrap:wrap">
+             <label class="field"><span>Received on</span><input type="date" name="received_on" required value="${new Date().toISOString().slice(0, 10)}"></label>
+             <label class="field" style="flex:1"><span>Remark</span><input name="remark" placeholder="e.g. by courier, filed in Accounts"></label>
+             <div style="align-self:end"><button class="btn primary" type="submit">Mark original received</button></div>
+           </form>` : ''}`}
+    </div></div>`;
+  }
+
+  function wireOriginalInvoice(pn) {
+    el('original-form')?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        await api.post(`/paynotes/${pn.id}/original-invoice`, { received: true, ...Object.fromEntries(new FormData(event.target)) });
+        toast('Original invoice recorded.', 'good');
+        await refresh(pn.id);
+        ctx.refreshInboxCount();
+      } catch (error) { showError(error); }
+    });
+    el('original-unmark')?.addEventListener('click', async () => {
+      if (!window.confirm('Record the original invoice as not received?')) return;
+      try {
+        await api.post(`/paynotes/${pn.id}/original-invoice`, { received: false });
+        await refresh(pn.id);
+      } catch (error) { showError(error); }
+    });
+  }
+
   function wirePayments(pn) {
     el('pn-pay')?.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -1049,7 +1109,7 @@ export function mountPayNotes(ctx) {
         <td class="num">${money(p.amount_payable)}</td><td><b>${esc(action(p))}</b></td></tr>`).join('')}
       ${closures.map((c) => `<tr class="clickable" data-inbox-closure="${c.id}">
         <td>—</td><td class="mono nowrap">${esc(c.note_no || '')}</td><td>${esc(c.selected_vendor || '—')}</td>
-        <td>Closure</td><td></td><td><span class="badge hold">Closure sign-off</span></td></tr>`).join('')}
+        <td>Closure</td><td></td><td><span class="badge hold">${esc(c.needs || 'Closure sign-off')}</span></td></tr>`).join('')}
       </tbody></table></div></div>`;
   }
 

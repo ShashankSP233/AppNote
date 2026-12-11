@@ -370,6 +370,12 @@ function footer(payNote) {
   if (payNote.variance_explanation) notes.push(['Variance from approval: ', payNote.variance_explanation]);
   if (payNote.remarks) notes.push(['Remarks: ', payNote.remarks]);
   if (payNote.accounts_remark) notes.push(['Accounts: ', payNote.accounts_remark]);
+  // Payment runs on the soft copy of the invoice; the original follows.
+  if (!payNote.is_advance && payNote.kind !== 'gst_release') {
+    notes.push(['Original invoice: ', payNote.hard_copy_received_on
+      ? `received on ${dotDate(payNote.hard_copy_received_on)}${payNote.hard_copy_received_name ? `, recorded by ${payNote.hard_copy_received_name}` : ''}.${payNote.hard_copy_remark ? ` ${payNote.hard_copy_remark}` : ''}`
+      : 'awaited (paid on the soft copy).']);
+  }
   if (payNote.ld_required) {
     // The working is in the table; here only the terms and anything unusual.
     const none = num(payNote.ld_amount) > 0 ? '' : payNote.ld_days_late === 0 ? ' Delivered on time: no LD.' : ' No LD deducted.';

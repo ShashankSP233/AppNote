@@ -7,6 +7,7 @@ import { round2, num } from '../domain.js';
 import { CRITERION_CATEGORIES } from '../comparison.js';
 import { assertNoteEditable, activeWorkflowStages, userHasOpenWorkflowStep } from '../workflow-permissions.js';
 import { auditChange, auditListChange } from '../audit-changes.js';
+import { listPaymentNotes } from '../paynotes-repo.js';
 
 const router = express.Router();
 
@@ -146,6 +147,13 @@ router.get('/', wrap(async (req, res) => {
     limit: req.query.limit,
     offset: req.query.offset,
   });
+  // Notes in payment carry where their payments stand (in payment, fully paid).
+  if (rows.some((row) => ['approved', 'pending_closure'].includes(row.status))) {
+    const payment = new Map((await listPaymentNotes()).map((row) => [Number(row.id), row.payment_status]));
+    for (const row of rows) {
+      if (payment.has(Number(row.id))) row.payment_status = payment.get(Number(row.id));
+    }
+  }
   res.json({ notes: rows });
 }));
 

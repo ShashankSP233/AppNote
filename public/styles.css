@@ -735,3 +735,9 @@ input.auto-field::placeholder { color: var(--muted, #6b7280); font-style: italic
 input.auto-field:not(:placeholder-shown) { background: #fff8e6; border-color: #e5c07b; }
 fieldset.ld-box { border: 1px solid var(--line, #e5e7eb); border-radius: 8px; padding: 8px 14px 12px; margin: 10px 0; }
 fieldset.ld-box legend { font-weight: 600; padding: 0 6px; }
+
+/* Closing an approval note: what is done and what is left. */
+ul.checklist { list-style: none; padding: 0; margin: 0 0 12px; }
+ul.checklist li { padding: 3px 0; }
+ul.checklist li.ok { color: var(--good, #1f7a3a); }
+ul.checklist li.todo { color: #8a5a00; font-weight: 600; }
