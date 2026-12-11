@@ -12,7 +12,8 @@ const ACTIVE_STAGES_BY_STATUS = {
 };
 
 export function activeWorkflowStages(note) {
-  if (note?.status === 'pending_approval') {
+  // Sequential groups: the MD and Chairman, and the closure sign-off.
+  if (['pending_approval', 'pending_closure'].includes(note?.status)) {
     const pending = (note.steps || []).filter((step) => step.decision === 'pending');
     if (!pending.length) return [];
     const firstOrder = Math.min(...pending.map((step) => Number(step.step_order) || 0));
@@ -33,7 +34,7 @@ export function userHasOpenWorkflowStep(note, user, stageTypes = activeWorkflowS
 
 export function canEditNoteAtStage(note, user) {
   if (!note || !user) return false;
-  if (['approved', 'closed'].includes(note.status)) return false;
+  if (['approved', 'pending_closure', 'closed'].includes(note.status)) return false;
   if (['draft', 'on_hold', 'rejected'].includes(note.status)) {
     return user.role === 'admin' || (note.prepared_by != null && Number(note.prepared_by) === Number(user.id));
   }
@@ -50,7 +51,7 @@ export function assertNoteEditable(note, user) {
 }
 
 export function assertAccountsStageEditable(note, user) {
-  if (['admin', 'accounts'].includes(user?.role) && !['approved', 'closed'].includes(note?.status)) return;
+  if (['admin', 'accounts'].includes(user?.role) && !['approved', 'pending_closure', 'closed'].includes(note?.status)) return;
   if (user?.role === 'preparer' && ['draft', 'on_hold', 'rejected'].includes(note?.status)
       && Number(note.prepared_by) === Number(user.id)) return;
   throw httpError(403, 'Only the preparer before submission or Accounts while the note is open can edit this information.');

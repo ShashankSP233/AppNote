@@ -51,3 +51,14 @@ export async function insertExternalPages(pdfBytes, slots, sources) {
     throw httpError(502, `Could not insert the external pages into the approval note: ${error.message}`);
   }
 }
+
+/** Joins whole PDFs one after another, as for a printed bundle. */
+export async function concatPdfs(buffers) {
+  const output = await PDFDocument.create();
+  for (const bytes of buffers) {
+    const source = await PDFDocument.load(bytes);
+    const pages = await output.copyPages(source, source.getPageIndices());
+    for (const page of pages) output.addPage(page);
+  }
+  return Buffer.from(await output.save());
+}

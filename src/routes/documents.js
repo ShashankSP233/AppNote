@@ -5,6 +5,9 @@ import { wrap, httpError, requireAuth, audit, storedPath } from '../middleware.j
 import { loadNote } from '../notes-repo.js';
 import { generateApprovalNotePdf, documentFilename, buildAnnexures } from '../doc/index.js';
 import { formatDate, money, slugify } from '../domain.js';
+import { loadPayNote, payNotesForNote } from '../paynotes-repo.js';
+import { generatePayNotePdf, payNoteFilename } from '../doc/pay-note.js';
+import { concatPdfs } from '../doc/pdf.js';
 
 const router = express.Router();
 
@@ -27,6 +30,37 @@ router.get('/notes/:id/document', wrap(async (req, res) => {
 
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Content-Length', buffer.length);
+  res.send(buffer);
+}));
+
+/** One Pay Note as a PDF. */
+router.get('/paynotes/:id/document', wrap(async (req, res) => {
+  const payNote = await loadPayNote(Number(req.params.id));
+  if (!payNote) throw httpError(404, 'There is no Pay Note with that id.');
+  const buffer = await generatePayNotePdf(payNote);
+  await audit(req, { noteId: payNote.note_id, action: 'pay_note_document_generated', entity: 'pay_note', entityId: payNote.id });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${payNoteFilename(payNote)}"`);
+  res.setHeader('Content-Length', buffer.length);
+  res.send(buffer);
+}));
+
+/**
+ * The paper file: the approval note followed by every Pay Note raised on it
+ * (cancelled and rejected ones left out), in order.
+ */
+router.get('/notes/:id/bundle', wrap(async (req, res) => {
+  const note = await requireNote(req.params.id);
+  const payNotes = (await payNotesForNote(note.id)).filter((p) => !['cancelled', 'rejected'].includes(p.status));
+  const parts = [await generateApprovalNotePdf(note)];
+  for (const entry of payNotes) {
+    parts.push(await generatePayNotePdf(await loadPayNote(entry.id)));
+  }
+  const buffer = await concatPdfs(parts);
+  await audit(req, { noteId: note.id, action: 'bundle_generated', entity: 'note', entityId: note.id, detail: { pay_notes: payNotes.length } });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${documentFilename(note, 'pdf').replace(/\.pdf$/, '')}_with-Pay-Notes.pdf"`);
   res.setHeader('Content-Length', buffer.length);
   res.send(buffer);
 }));

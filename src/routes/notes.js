@@ -260,13 +260,14 @@ router.patch('/:id', wrap(async (req, res) => {
   const allowed = ['subject', 'item_description', 'project_id', 'requisition_id', 'note_date',
     'mode_of_payment', 'payment_terms', 'transport_charges', 'delivery_terms',
     'place_of_supply', 'supply_state_code', 'status_label', 'selection_reason',
-    'ld_applicable', 'ld_days_after_activation', 'ld_percentage'];
+    'ld_applicable', 'ld_days_after_activation', 'ld_percentage', 'ld_basis', 'ld_max_percentage'];
 
   for (const key of allowed) {
     if (b[key] !== undefined) {
       if (key === 'ld_applicable') set(key, b[key] === true || b[key] === 'true');
       else if (key === 'ld_days_after_activation') set(key, b[key] === '' ? null : Math.max(0, Math.trunc(Number(b[key]))));
-      else if (key === 'ld_percentage') set(key, b[key] === '' ? null : Number(b[key]));
+      else if (key === 'ld_percentage' || key === 'ld_max_percentage') set(key, b[key] === '' || b[key] === null ? null : Number(b[key]));
+      else if (key === 'ld_basis') set(key, ['per_week', 'per_day', 'flat'].includes(b[key]) ? b[key] : 'per_week');
       else set(key, b[key] === '' ? null : b[key]);
     }
   }
@@ -932,7 +933,7 @@ router.post('/:id/decision', wrap(async (req, res) => {
     } else {
       await query(
         `UPDATE approval_notes
-            SET status = 'approved', current_stage = NULL, closed_at = now(), updated_at = now()
+            SET status = 'approved', current_stage = NULL, approved_at = now(), updated_at = now()
           WHERE id = $1`,
         [id],
       );
@@ -949,6 +950,78 @@ router.post('/:id/decision', wrap(async (req, res) => {
     detail: { stage: activeStage.type, comments },
   });
 
+  res.json({ note: await loadNote(id) });
+}));
+
+/**
+ * An administrator approves every step still open, in place of whoever was
+ * remaining. Each step keeps its assignee and records the administrator as
+ * the person who signed; the note then completes like any final approval.
+ */
+router.post('/:id/admin-approve-all', wrap(async (req, res) => {
+  if (req.user.role !== 'admin') throw httpError(403, 'Only an administrator can approve on behalf of everyone.');
+  const id = Number(req.params.id);
+  const note = await requireNote(id);
+  if (!['pending_check', 'pending_verify', 'pending_approval', 'on_hold'].includes(note.status)) {
+    throw httpError(409, 'Only a note in approval (or on hold) can be approved on behalf of everyone.');
+  }
+  if (note.edit_request_pending) {
+    throw httpError(409, 'Edits were requested from the preparer. Resubmit the note before approving it.');
+  }
+  const remaining = note.steps.filter((step) => ['pending', 'on_hold'].includes(step.decision));
+  if (!remaining.length) throw httpError(409, 'No approval step is left open on this note.');
+  const reason = req.body?.comments ? String(req.body.comments).trim().slice(0, 2000) : '';
+  const comment = `Approved by ${req.user.full_name} (administrator) on behalf of the remaining approvers${reason ? `: ${reason}` : '.'}`;
+
+  await tx(async () => {
+    // Keep any earlier hold comments in the history before they are replaced.
+    await query(
+      `INSERT INTO workflow_comment_history
+         (note_id, workflow_step_id, stage_type, actor_name, decision, comment, created_at)
+       SELECT note_id, id, step_type, COALESCE(assignee_name, 'Reviewer'), 'on_hold', comments, COALESCE(decided_at, created_at)
+         FROM workflow_steps
+        WHERE note_id = $1 AND decision = 'on_hold' AND NULLIF(BTRIM(comments), '') IS NOT NULL`,
+      [id],
+    );
+    const updated = await query(
+      `UPDATE workflow_steps
+          SET decision = 'approved', decided_at = now(), comments = $2,
+              override_by = $3, override_by_name = $4
+        WHERE note_id = $1 AND decision IN ('pending','on_hold')
+        RETURNING id, step_type, assignee_name, decided_at`,
+      [id, comment, req.user.id, req.user.full_name],
+    );
+    // The reason is one decision, so it is recorded once, against the first step.
+    const [first, ...rest] = updated.rows.sort((x, y) => x.id - y.id);
+    if (rest.length) {
+      await query('UPDATE workflow_steps SET comments = NULL WHERE id = ANY($1::int[])', [rest.map((step) => step.id)]);
+    }
+    await query(
+      `INSERT INTO workflow_comment_history
+         (note_id, workflow_step_id, stage_type, actor_name, decision, comment, created_at)
+       VALUES ($1,$2,$3,$4,'approved',$5,$6)`,
+      [id, first.id, first.step_type, req.user.full_name, comment, first.decided_at],
+    );
+    await query(
+      `UPDATE approval_notes
+          SET status = 'approved', current_stage = NULL, approved_at = now(), updated_at = now()
+        WHERE id = $1`,
+      [id],
+    );
+    await query(
+      `UPDATE requisitions SET status = 'closed'
+        WHERE id = (SELECT requisition_id FROM approval_notes WHERE id = $1)`,
+      [id],
+    );
+  });
+
+  await audit(req, {
+    noteId: id, action: 'admin_approved_all', entity: 'note', entityId: id,
+    detail: {
+      reason: reason || null,
+      steps: remaining.map((step) => ({ id: step.id, stage: step.step_type, on_behalf_of: step.assignee_name || null, was: step.decision })),
+    },
+  });
   res.json({ note: await loadNote(id) });
 }));
 
