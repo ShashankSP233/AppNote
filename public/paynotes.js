@@ -4,6 +4,8 @@
 // app.js hands over its helpers through mountPayNotes(), so these screens
 // look and behave like the rest of AppNote.
 
+import { computePayNote } from '/shared/paynote-calc.js';
+
 export function mountPayNotes(ctx) {
   const {
     api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
@@ -39,21 +41,6 @@ export function mountPayNotes(ctx) {
   const shortNo = (payNoteNo) => String(payNoteNo || '').split('/').pop();
   const isMe = (id) => Number(id) === Number(state.user.id);
   const isAdmin = () => state.user.role === 'admin';
-
-  // Mirrors computeLine() in src/paynote-calc.js so totals update as you type.
-  function priceLine(line) {
-    const pct = (base, rate) => r2(n(base) * n(rate) / 100);
-    const bill = line.bill_amount === '' || line.bill_amount == null ? r2(n(line.quantity) * n(line.rate)) : r2(line.bill_amount);
-    const gst = pct(bill, line.gst_rate);
-    const base = line.tds_base === '' || line.tds_base == null ? bill : r2(line.tds_base);
-    const tds = pct(base, line.tds_rate);
-    const freight = r2(line.freight_amount);
-    const freightGst = pct(freight, line.freight_gst_rate);
-    const freightTds = pct(freight, line.freight_tds_rate);
-    const gross = r2(bill + gst + freight + freightGst);
-    const hold = Math.min(Math.max(0, r2(line.gst_on_hold)), r2(gst + freightGst));
-    return { bill, gst, tds, freightGst, freightTds, hold, gross, net: r2(gross - tds - freightTds - hold) };
-  }
 
   // ---------------------------------------------------------------------------
   // The list
@@ -150,7 +137,9 @@ export function mountPayNotes(ctx) {
         <div class="figure ${ledger.balance > 0 ? 'warn' : ''}"><div class="label">Balance</div><div class="value">${money(ledger.balance, 0)}</div></div>
         ${ledger.gst_hold_outstanding ? `<div class="figure warn"><div class="label">GST on hold</div><div class="value">${money(ledger.gst_hold_outstanding, 0)}</div></div>` : ''}
         ${ledger.advances_unadjusted ? `<div class="figure"><div class="label">Advance not adjusted</div><div class="value">${money(ledger.advances_unadjusted, 0)}</div></div>` : ''}
+        ${ledger.ld_deducted ? `<div class="figure"><div class="label">LD deducted</div><div class="value">${money(ledger.ld_deducted, 0)}</div></div>` : ''}
       </div></div>
+      ${note.ld_applicable ? `<div class="notice amber"><strong>LD:</strong> ${esc(note.ld_terms)} It is worked out and deducted on the Pay Note marked as the final payment.</div>` : ''}
       ${ledger.exceeds_approved ? `<div class="notice warn"><strong>Purchases exceed the approval by ₹${money(ledger.excess_amount)}.</strong> Each Pay Note over the approval needs an explanation and an Accounts acknowledgement.</div>` : ''}
 
       <div class="card">
@@ -448,19 +437,90 @@ export function mountPayNotes(ctx) {
     return parts.join('');
   }
 
+  // ---------------------------------------------------------------------------
+  // Figures. The same computePayNote() the server saves with, so what you see
+  // while typing is what will be saved.
+  // ---------------------------------------------------------------------------
+
+  /** The pricing context, with whatever the details form now says. */
+  function liveContext(pn) {
+    const context = JSON.parse(JSON.stringify(pn.pricing?.context || {}));
+    const form = el('pn-details');
+    if (!form) return context;
+    const isFinal = form.is_final ? form.is_final.checked : Boolean(pn.is_final);
+    if (context.advance) {
+      context.advance.final = isFinal;
+      if (form.advance_override) context.advance.override = form.advance_override.value === '' ? null : form.advance_override.value;
+      if (form.is_advance?.checked) context.advance.applies = false;
+    }
+    if (context.ld) {
+      context.ld.applies = isFinal;
+      if (form.ld_due_date) context.ld.dueDate = form.ld_due_date.value || null;
+      if (form.ld_delivery_date) context.ld.deliveryDate = form.ld_delivery_date.value || null;
+      if (form.ld_base_override) context.ld.baseOverride = form.ld_base_override.value === '' ? null : form.ld_base_override.value;
+      if (form.ld_amount_override) context.ld.amountOverride = form.ld_amount_override.value === '' ? null : form.ld_amount_override.value;
+    }
+    return context;
+  }
+
+  const AUTO_TITLE = 'Worked out automatically. Type a figure to override it; clear the box to go back to automatic.';
+
+  function ldPreview(ld) {
+    if (!ld) return '';
+    if (ld.days_late === null) return 'Enter both dates to work out the LD.';
+    if (!ld.days_late) return 'Delivered on time: no LD.';
+    return `${ld.days_late} days late → ${ld.rate}%${ld.capped ? ' (capped)' : ''} on ₹${money(ld.base)} = <b>₹${money(ld.auto)}</b>`
+      + (ld.overridden ? ` · revised to <b>₹${money(ld.amount)}</b>` : '');
+  }
+
   function detailsCard(pn, editable) {
     const dis = editable ? '' : 'disabled';
     const needsVariance = pn.variance_reasons.length || pn.variance_explanation;
+    const t = pn.pricing?.totals || {};
+    const invoice = !pn.is_advance && pn.kind !== 'gst_release';
+    const ld = t.ld;
+    const ldOnNote = pn.note.ld_applicable && pn.kind !== 'gst_release';
     return `<div class="card"><header><h2>Pay Note</h2></header><div class="card-body">
       <form id="pn-details">
         <div class="field-row">
           <label class="field"><span>Date of preparation</span><input type="date" name="pay_note_date" value="${esc(pn.pay_note_date || '')}" ${dis}></label>
           ${pn.kind === 'milestone' ? `<label class="field" style="display:flex;gap:8px;align-items:center;padding-top:20px">
             <input type="checkbox" name="is_advance" ${pn.is_advance ? 'checked' : ''} ${dis}> Advance, paid before the invoice</label>` : ''}
-          ${!pn.is_advance && pn.kind !== 'gst_release' ? `<label class="field"><span>Less: advance already paid, adjusted here (₹)</span>
-            <input type="number" step="0.01" min="0" name="advance_adjusted" value="${n(pn.advance_adjusted)}" ${dis}>
-            <small class="muted">₹${money(pn.others_ledger.advances_unadjusted)} of earlier advances is not yet adjusted.</small></label>` : ''}
+          ${pn.kind !== 'gst_release' ? `<label class="field" style="display:flex;gap:8px;align-items:center;padding-top:20px">
+            <input type="checkbox" name="is_final" ${pn.is_final ? 'checked' : ''} ${dis}> Final payment on this approval note</label>` : ''}
         </div>
+        ${invoice ? `<div class="field-row">
+          <label class="field"><span>Less: advance already paid, adjusted here (₹)</span>
+            <input type="number" step="0.01" min="0" name="advance_override" class="auto-field" title="${AUTO_TITLE}"
+              value="${pn.advance_override ?? ''}" placeholder="${money(t.advance_auto ?? pn.advance_adjusted)} auto" ${dis}>
+            <small class="muted" data-advance-note>${advanceNote(pn, t)}</small></label>
+        </div>` : ''}
+        ${ldOnNote ? `<fieldset class="ld-box"><legend>Liquidated damages (LD)</legend>
+          <p class="muted">${esc(pn.note.ld_terms)}</p>
+          <div data-ld-final ${pn.is_final ? '' : 'hidden'}>
+            <div class="field-row">
+              <label class="field"><span>Agreed delivery / completion date</span><input type="date" name="ld_due_date" value="${esc(pn.ld_due_date || '')}" ${dis}></label>
+              <label class="field"><span>Actual delivery / completion date</span><input type="date" name="ld_delivery_date" value="${esc(pn.ld_delivery_date || '')}" ${dis}></label>
+              <label class="field"><span>LD on (bill value before GST, ₹)</span>
+                <input type="number" step="0.01" min="0" name="ld_base_override" class="auto-field" title="${AUTO_TITLE}"
+                  value="${pn.ld_base_override ?? ''}" placeholder="${money(ld?.base_auto ?? 0)} auto" ${dis}></label>
+              <label class="field"><span>LD amount (₹)</span>
+                <input type="number" step="0.01" min="0" name="ld_amount_override" class="auto-field" title="${AUTO_TITLE}"
+                  value="${pn.ld_amount_override ?? ''}" placeholder="${money(ld?.auto ?? 0)} auto" ${dis}></label>
+            </div>
+            <p data-ld-preview>${ldPreview(ld)}</p>
+            <label class="field"><span>LD remark ${ld?.overridden ? '<b>(required: the LD differs from the calculation)</b>' : ''}</span>
+              <textarea name="ld_remark" rows="2" placeholder="For example: delay due to port congestion accepted by the site; LD reduced by mutual agreement." ${dis}>${esc(pn.ld_remark || '')}</textarea></label>
+            <div style="display:flex;gap:12px;align-items:center">
+              ${editable ? `<button class="btn ${pn.ld_confirmed_at ? '' : 'primary'}" type="button" id="ld-apply">${pn.ld_confirmed_at ? 'Re-apply LD' : 'Apply LD'}</button>` : ''}
+              ${editable && pn.ld_confirmed_at ? '<button class="btn ghost" type="button" id="ld-withdraw">Withdraw LD</button>' : ''}
+              <span class="muted">${pn.ld_confirmed_at
+                ? `Applied by ${esc(pn.ld_confirmed_name || '')} on ${fmtDateTime(pn.ld_confirmed_at)}: ₹${money(pn.ld_amount)} is deducted from this payment. Changing a date or amount needs it applied again.`
+                : 'Not applied yet. The LD is deducted from this payment once you apply it.'}</span>
+            </div>
+          </div>
+          <p class="muted" data-ld-not-final ${pn.is_final ? 'hidden' : ''}>LD is worked out on the final Pay Note. Tick “Final payment” if this is the last payment.</p>
+        </fieldset>` : ''}
         ${pn.kind === 'unscheduled' ? `<label class="field"><span>Why this payment is outside the approved schedule</span>
           <textarea name="unscheduled_reason" rows="2" ${dis}>${esc(pn.unscheduled_reason || '')}</textarea></label>` : ''}
         ${needsVariance ? `<label class="field"><span>Variance from the approval — explanation ${pn.variance_reasons.length ? '<b>(required)</b>' : ''}</span>
@@ -471,25 +531,68 @@ export function mountPayNotes(ctx) {
       </form></div></div>`;
   }
 
+  function advanceNote(pn, totals) {
+    const left = pn.others_ledger.advances_unadjusted;
+    if (!left) return 'No earlier advance is left to adjust.';
+    const how = pn.pricing?.context?.advance?.final || el('pn-details')?.is_final?.checked
+      ? 'the final payment clears what is left'
+      : 'in proportion to the share of the order this note bills';
+    return `Worked out: ₹${money(totals.advance_auto)} (${how}). ₹${money(left)} of earlier advances is not yet adjusted.`;
+  }
+
+  function detailsBody(form) {
+    const body = { pay_note_date: form.pay_note_date.value, remarks: form.remarks.value };
+    for (const name of ['advance_override', 'unscheduled_reason', 'variance_explanation', 'ld_due_date', 'ld_delivery_date', 'ld_base_override', 'ld_amount_override', 'ld_remark']) {
+      if (form[name]) body[name] = form[name].value;
+    }
+    if (form.is_advance) body.is_advance = form.is_advance.checked;
+    if (form.is_final) body.is_final = form.is_final.checked;
+    return body;
+  }
+
   function wireDetails(pn) {
-    el('pn-details')?.addEventListener('submit', async (event) => {
+    const form = el('pn-details');
+    if (!form) return;
+    form.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const f = event.target;
-      const body = { pay_note_date: f.pay_note_date.value, remarks: f.remarks.value };
-      if (f.is_advance) body.is_advance = f.is_advance.checked;
-      if (f.advance_adjusted) body.advance_adjusted = f.advance_adjusted.value;
-      if (f.unscheduled_reason) body.unscheduled_reason = f.unscheduled_reason.value;
-      if (f.variance_explanation) body.variance_explanation = f.variance_explanation.value;
       try {
-        await api.patch(`/paynotes/${pn.id}`, body);
+        await api.patch(`/paynotes/${pn.id}`, detailsBody(form));
         toast('Saved.', 'good');
         await refresh(pn.id);
       } catch (error) { showError(error); }
     });
+    form.addEventListener('input', () => recalcPayNote(pn));
+    form.addEventListener('change', (event) => {
+      if (event.target.name === 'is_final') {
+        form.querySelector('[data-ld-final]')?.toggleAttribute('hidden', !event.target.checked);
+        form.querySelector('[data-ld-not-final]')?.toggleAttribute('hidden', event.target.checked);
+      }
+      recalcPayNote(pn);
+    });
+    const ld = async (apply) => {
+      try {
+        await api.patch(`/paynotes/${pn.id}`, detailsBody(form));
+        await api.post(`/paynotes/${pn.id}/ld`, { apply });
+        toast(apply ? 'LD applied to this payment.' : 'LD withdrawn.', 'good');
+        await refresh(pn.id);
+      } catch (error) { showError(error); }
+    };
+    el('ld-apply')?.addEventListener('click', () => ld(true));
+    el('ld-withdraw')?.addEventListener('click', () => ld(false));
   }
 
-  const PREPARER_FIELDS = ['description', 'invoice_no', 'invoice_date', 'quantity', 'unit', 'rate', 'bill_amount', 'gst_rate', 'freight_amount', 'freight_gst_rate', 'remarks'];
-  const ACCOUNTS_FIELDS = ['gst_rate', 'freight_gst_rate', 'tds_section', 'tds_rate', 'tds_base', 'freight_tds_rate', 'gst_on_hold'];
+  // Who may type in each column. Every automatic figure can be overridden by
+  // the preparer while preparing, and by Accounts at its step.
+  const PREPARER_FIELDS = ['description', 'invoice_no', 'invoice_date', 'quantity', 'unit', 'rate', 'discount_pct', 'bill_override',
+    'gst_rate', 'freight_amount', 'freight_gst_rate_override', 'tds_section', 'tds_rate', 'tds_base_override', 'freight_tds_rate_override', 'remarks'];
+  const ACCOUNTS_FIELDS = ['bill_override', 'gst_rate', 'freight_gst_rate_override', 'tds_section', 'tds_rate', 'tds_base_override', 'freight_tds_rate_override', 'gst_on_hold'];
+  // Override box → the automatic figure shown in it when empty.
+  const AUTO_OF = {
+    bill_override: (l) => l.bill_auto,
+    tds_base_override: (l) => l.tds_base_auto,
+    freight_gst_rate_override: (l) => l.gst_rate,
+    freight_tds_rate_override: (l) => l.tds_rate,
+  };
 
   function linesCard(pn, preparerEdits, accountsEdits) {
     const can = (field) => (preparerEdits && PREPARER_FIELDS.includes(field)) || (accountsEdits && ACCOUNTS_FIELDS.includes(field));
@@ -498,16 +601,27 @@ export function mountPayNotes(ctx) {
       return `<input name="${field}" value="${esc(value)}" ${attrs} style="width:${width}px" ${can(field) ? '' : 'disabled'}>`;
     };
     const num = (line, field, width = 80, step = '0.01') => input(line, field, `type="number" step="${step}"`, width);
+    const auto = (line, field, width = 95, step = '0.01') => {
+      const shown = AUTO_OF[field](line);
+      return input(line, field, `type="number" step="${step}" min="0" class="auto-field" title="${AUTO_TITLE}" placeholder="${esc(field.includes('rate') ? `${n(shown)}` : money(shown))}"`, width);
+    };
+    // While it can be changed, show it priced as it would be saved now; once
+    // it has moved on, show exactly what was saved.
+    const priced = (preparerEdits || accountsEdits) && pn.pricing
+      ? computePayNote(pn.items, pn.pricing.context).lines
+      : pn.items.map((l) => ({ ...l, bill_auto: l.bill_amount, tds_base_auto: l.tds_base, gst_rate: l.gst_rate, tds_rate: l.tds_rate }));
     const showFreight = pn.items.some((l) => n(l.freight_amount)) || preparerEdits;
+    const showDiscount = pn.items.some((l) => n(l.discount_pct));
     return `<div class="card"><header><h2>Lines — as per actual purchase</h2><span class="spacer"></span>
       ${preparerEdits ? '<button class="btn small" id="add-line">Add a line</button>' : ''}</header>
       <div class="card-body tight table-scroll">
       <table class="data" id="pn-lines">
         <thead><tr><th>#</th><th>Description</th><th>Invoice no.</th><th>Invoice date</th><th>Qty / days</th><th>Unit</th><th>Rate</th>
-          <th>Bill amount</th><th>GST %</th>${showFreight ? '<th>Freight</th><th>Freight GST %</th>' : ''}
+          ${showDiscount ? '<th>Disc. %</th>' : ''}<th>Bill amount</th><th>GST %</th>${showFreight ? '<th>Freight</th><th>Freight GST %</th>' : ''}
+          <th class="right">Total payable<br><small class="muted">before TDS</small></th>
           <th>TDS section</th><th>TDS %</th><th>TDS base</th>${showFreight ? '<th>Freight TDS %</th>' : ''}<th>GST on hold</th>
           <th class="right">Net payable</th><th></th></tr></thead>
-        <tbody>${pn.items.map((line, index) => `<tr data-line="${line.id ?? ''}" data-source="${line.source_note_item_id ?? ''}">
+        <tbody>${priced.map((line, index) => `<tr data-line="${line.id ?? ''}" data-source="${line.source_note_item_id ?? ''}">
           <td>${index + 1}</td>
           <td>${input(line, 'description', '', 220)}</td>
           <td>${input(line, 'invoice_no', '', 100)}</td>
@@ -515,13 +629,15 @@ export function mountPayNotes(ctx) {
           <td>${num(line, 'quantity', 70, '0.001')}</td>
           <td>${input(line, 'unit', '', 50)}</td>
           <td>${num(line, 'rate', 90, '0.0001')}</td>
-          <td>${num(line, 'bill_amount', 100)}</td>
+          ${showDiscount ? `<td>${num(line, 'discount_pct', 60, '0.0001')}</td>` : `<td hidden>${num(line, 'discount_pct', 60, '0.0001')}</td>`}
+          <td>${auto(line, 'bill_override', 105)}</td>
           <td>${num(line, 'gst_rate', 55)}</td>
-          ${showFreight ? `<td>${num(line, 'freight_amount', 80)}</td><td>${num(line, 'freight_gst_rate', 55)}</td>` : ''}
+          ${showFreight ? `<td>${num(line, 'freight_amount', 80)}</td><td>${auto(line, 'freight_gst_rate_override', 60)}</td>` : ''}
+          <td class="num" data-total>${money(line.gross_amount)}</td>
           <td>${input(line, 'tds_section', '', 70)}</td>
           <td>${num(line, 'tds_rate', 60, '0.001')}</td>
-          <td>${num(line, 'tds_base', 95)}</td>
-          ${showFreight ? `<td>${num(line, 'freight_tds_rate', 55, '0.001')}</td>` : ''}
+          <td>${auto(line, 'tds_base_override', 105)}</td>
+          ${showFreight ? `<td>${auto(line, 'freight_tds_rate_override', 60, '0.001')}</td>` : ''}
           <td>${num(line, 'gst_on_hold', 85)}</td>
           <td class="num" data-net>${money(line.net_payable)}</td>
           <td>${preparerEdits ? '<button class="btn small ghost" data-remove-line>✕</button>' : ''}</td>
@@ -530,16 +646,27 @@ export function mountPayNotes(ctx) {
           <tr><td colspan="99" class="right" id="pn-totals">${totalsText(pn)}</td></tr>
         </tfoot>
       </table></div>
-      ${preparerEdits ? '<div class="card-body"><button class="btn primary" id="save-lines">Save lines</button> <span class="muted">Bill amount follows qty × rate; type over it to match the invoice.</span></div>' : ''}
-      ${accountsEdits && !preparerEdits ? '<div class="card-body"><button class="btn primary" id="save-tax">Save tax treatment</button> <span class="muted">Accounts sets TDS (and its base, e.g. above the 194Q threshold) and any GST to hold back.</span></div>' : ''}
+      ${preparerEdits || accountsEdits ? '<div class="card-body muted">Grey figures are worked out automatically: bill = qty × rate less the approved discount; freight takes the line’s GST and TDS rates; a 194Q TDS base counts only purchases above ₹50 lakh from this vendor this year (as recorded in Pay Notes). Type over any of them to correct it; clear the box to go back to automatic.</div>' : ''}
+      ${preparerEdits ? '<div class="card-body"><button class="btn primary" id="save-lines">Save lines</button></div>' : ''}
+      ${accountsEdits && !preparerEdits ? `<div class="card-body" style="display:flex;gap:12px;align-items:end;flex-wrap:wrap">
+        ${!pn.is_advance && pn.kind !== 'gst_release' ? `<label class="field" style="margin:0"><span>Advance adjusted (₹)</span>
+          <input type="number" step="0.01" min="0" id="acc-advance" class="auto-field" title="${AUTO_TITLE}" value="${pn.advance_override ?? ''}" placeholder="${money(pn.pricing?.totals?.advance_auto ?? 0)} auto"></label>` : ''}
+        <button class="btn primary" id="save-tax">Save tax treatment</button>
+        <span class="muted">Accounts can correct TDS, its base, any automatic figure, and the GST to hold back.</span></div>` : ''}
     </div>`;
   }
 
-  function totalsText(pn) {
-    return `Bill ₹${money(pn.bill_total)} · GST ₹${money(pn.gst_total)} · TDS −₹${money(pn.tds_total)}`
-      + `${n(pn.gst_on_hold_total) ? ` · GST on hold −₹${money(pn.gst_on_hold_total)}` : ''}`
-      + `${n(pn.advance_adjusted) ? ` · Advance adjusted −₹${money(pn.advance_adjusted)}` : ''}`
-      + ` · <b>To pay with this note ₹${money(pn.amount_payable)}</b>`;
+  function totalsText(pn, t = null, unsaved = false) {
+    const x = t || {
+      bill_total: pn.bill_total, gst_total: pn.gst_total, gross_total: pn.gross_total, tds_total: pn.tds_total,
+      gst_on_hold_total: pn.gst_on_hold_total, advance_adjusted: pn.advance_adjusted, ld_amount: pn.ld_amount, amount_payable: pn.amount_payable,
+    };
+    const pendingLd = t?.ld?.applies && !t.ld.applied && t.ld.amount ? ` · <span class="muted">LD ₹${money(t.ld.amount)} not yet applied</span>` : '';
+    return `Bill ₹${money(x.bill_total)} · GST ₹${money(x.gst_total)} · <b>Total payable ₹${money(x.gross_total)}</b> · TDS −₹${money(x.tds_total)}`
+      + `${n(x.gst_on_hold_total) ? ` · GST on hold −₹${money(x.gst_on_hold_total)}` : ''}`
+      + `${n(x.advance_adjusted) ? ` · Advance adjusted −₹${money(x.advance_adjusted)}` : ''}`
+      + `${n(x.ld_amount) ? ` · LD −₹${money(x.ld_amount)}` : ''}${pendingLd}`
+      + ` · <b>Net to pay with this note ₹${money(x.amount_payable)}</b>${unsaved ? ' <span class="muted">(unsaved)</span>' : ''}`;
   }
 
   function readLine(tr) {
@@ -548,34 +675,49 @@ export function mountPayNotes(ctx) {
     return line;
   }
 
+  /** Reprices everything on screen from what is typed now. */
+  function recalcPayNote(pn) {
+    const table = el('pn-lines');
+    if (!table) return;
+    const rows = [...table.querySelectorAll('tbody tr')];
+    const { lines, totals } = computePayNote(rows.map(readLine), liveContext(pn));
+    rows.forEach((tr, index) => {
+      const line = lines[index];
+      tr.querySelector('[data-total]').textContent = money(line.gross_amount);
+      tr.querySelector('[data-net]').textContent = money(line.net_payable);
+      for (const [field, autoOf] of Object.entries(AUTO_OF)) {
+        const box = tr.querySelector(`[name=${field}]`);
+        if (box) box.placeholder = field.includes('rate') ? `${n(autoOf(line))}` : money(autoOf(line));
+      }
+    });
+    el('pn-totals').innerHTML = totalsText(pn, totals, true);
+    const form = el('pn-details');
+    if (form?.advance_override) form.advance_override.placeholder = `${money(totals.advance_auto)} auto`;
+    const advanceHint = form?.querySelector('[data-advance-note]');
+    if (advanceHint) advanceHint.textContent = advanceNote(pn, totals);
+    if (totals.ld && form) {
+      if (form.ld_base_override) form.ld_base_override.placeholder = `${money(totals.ld.base_auto)} auto`;
+      if (form.ld_amount_override) form.ld_amount_override.placeholder = `${money(totals.ld.auto)} auto`;
+      const preview = form.querySelector('[data-ld-preview]');
+      if (preview) preview.innerHTML = ldPreview(totals.ld);
+    }
+  }
+
   function wireLines(pn, preparerEdits, accountsEdits) {
     const table = el('pn-lines');
     if (!table) return;
-    const recalc = () => {
-      let net = 0;
-      table.querySelectorAll('tbody tr').forEach((tr) => {
-        const priced = priceLine(readLine(tr));
-        tr.querySelector('[data-net]').textContent = money(priced.net);
-        net += priced.net;
-      });
-      const advance = n(el('pn-details')?.advance_adjusted?.value ?? pn.advance_adjusted);
-      el('pn-totals').innerHTML = `Lines net ₹${money(net)}${advance ? ` · Advance adjusted −₹${money(advance)}` : ''} · <b>To pay with this note ₹${money(r2(net - advance))}</b> <span class="muted">(unsaved)</span>`;
-    };
-    table.addEventListener('input', (event) => {
-      const tr = event.target.closest('tr');
-      if (['quantity', 'rate'].includes(event.target.name)) {
-        const bill = tr.querySelector('[name=bill_amount]');
-        if (bill && !bill.disabled) bill.value = r2(n(tr.querySelector('[name=quantity]').value) * n(tr.querySelector('[name=rate]').value));
-      }
-      recalc();
-    });
+    table.addEventListener('input', () => recalcPayNote(pn));
     table.querySelectorAll('[data-remove-line]').forEach((button) => button.addEventListener('click', () => {
       button.closest('tr').remove();
-      recalc();
+      recalcPayNote(pn);
     }));
     el('add-line')?.addEventListener('click', async () => {
       const items = [...table.querySelectorAll('tbody tr')].map(readLine);
-      items.push({ description: 'New line', quantity: 1, rate: 0, gst_rate: 18, invoice_no: items[0]?.invoice_no || '', invoice_date: items[0]?.invoice_date || '' });
+      const first = items[0] || {};
+      items.push({
+        description: 'New line', quantity: 1, rate: 0, gst_rate: 18, invoice_no: first.invoice_no || '', invoice_date: first.invoice_date || '',
+        tds_section: first.tds_section || '', tds_rate: first.tds_rate || 0,
+      });
       try {
         await api.put(`/paynotes/${pn.id}/items`, { items });
         await refresh(pn.id);
@@ -590,14 +732,21 @@ export function mountPayNotes(ctx) {
     });
     el('save-tax')?.addEventListener('click', async () => {
       const items = [...table.querySelectorAll('tbody tr')].map(readLine).map((line) => Object.fromEntries(
-        Object.entries(line).filter(([key]) => key === 'id' || ACCOUNTS_FIELDS.includes(key))
-          .map(([key, value]) => [key, key === 'tds_base' && value === '' ? null : value]),
+        Object.entries(line).filter(([key]) => key === 'id' || ACCOUNTS_FIELDS.includes(key)),
       ));
+      const body = { items };
+      if (el('acc-advance')) body.advance_override = el('acc-advance').value;
       try {
-        await api.put(`/paynotes/${pn.id}/accounts`, { items });
+        await api.put(`/paynotes/${pn.id}/accounts`, body);
         toast('Tax treatment saved. Confirm “Accounts verified” when done.', 'good');
         await refresh(pn.id);
       } catch (error) { showError(error); }
+    });
+    el('acc-advance')?.addEventListener('input', () => {
+      const context = liveContext(pn);
+      if (context.advance) context.advance.override = el('acc-advance').value === '' ? null : el('acc-advance').value;
+      const rows = [...table.querySelectorAll('tbody tr')].map(readLine);
+      el('pn-totals').innerHTML = totalsText(pn, computePayNote(rows, context).totals, true);
     });
     if (!preparerEdits && !accountsEdits) table.querySelectorAll('input').forEach((input) => { input.disabled = true; });
   }
@@ -806,6 +955,7 @@ export function mountPayNotes(ctx) {
         ${row('Paid to date', money(l.paid))}
         ${row('In approval / to be paid', money(l.in_flight))}
         ${l.gst_hold_outstanding ? row('GST on hold', money(l.gst_hold_outstanding)) : ''}
+        ${l.ld_deducted ? row('LD deducted', money(l.ld_deducted)) : ''}
         ${row('Balance', money(l.balance), true)}
       </table>
       <div class="card-body"><a href="#paynotes/${pn.note_id}">All Pay Notes on this note →</a></div>

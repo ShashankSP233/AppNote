@@ -3,12 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  computeLine, computePayNote, paymentLedger, paymentStatus, varianceReasons,
+  computeLine, computePayNote, computeLd, paymentLedger, paymentStatus, varianceReasons, ldTermsText,
 } from '../src/paynote-calc.js';
 import { assessPayNoteReadiness, assessPayNoteAccountsReadiness, draftLines, looksLikeAdvance } from '../src/paynotes-repo.js';
 
 test('Polestar manning sheet: 2% TDS, GST held back, food at actuals → ₹5,60,800', () => {
-  const crew = { quantity: 30, rate: 0, bill_amount: 280000, gst_rate: 18, tds_rate: 2, gst_on_hold: 50400 };
+  const crew = { quantity: 30, rate: 0, bill_override: 280000, gst_rate: 18, tds_rate: 2, gst_on_hold: 50400 };
   const { lines, totals } = computePayNote([
     { ...crew, description: 'All Crew - APS03', invoice_no: 'PMSPL/1027/26-27' },
     { ...crew, description: 'All Crew - APS04', invoice_no: 'PMSPL/1026/26-27' },
@@ -16,7 +16,7 @@ test('Polestar manning sheet: 2% TDS, GST held back, food at actuals → ₹5,60
   ]);
   assert.equal(lines[0].gst_amount, 50400);
   assert.equal(lines[0].tds_amount, 5600);
-  assert.equal(lines[0].gross_amount, 330400);
+  assert.equal(lines[0].gross_amount, 330400); // total payable before TDS and GST on hold
   assert.equal(lines[0].net_payable, 274400);
   assert.equal(lines[2].net_payable, 12000);
   assert.equal(totals.gst_on_hold_total, 100800);
@@ -25,15 +25,87 @@ test('Polestar manning sheet: 2% TDS, GST held back, food at actuals → ₹5,60
 
 test('Harbour Oil HSD sheet: 194Q TDS on a set base, advance adjusted → ₹13,55,730', () => {
   const { totals } = computePayNote([
-    { description: 'HSD', quantity: 20000, rate: 97.83, gst_rate: 0, tds_rate: 0.1, tds_base: 870000, invoice_no: 'HOS/1', invoice_date: '2026-12-07' },
+    { description: 'HSD', quantity: 20000, rate: 97.83, gst_rate: 0, tds_rate: 0.1, tds_base_override: 870000, invoice_no: 'HOS/1', invoice_date: '2026-12-07' },
   ], { advanceAdjusted: 600000 });
   assert.equal(totals.bill_total, 1956600);
   assert.equal(totals.tds_total, 870);
   assert.equal(totals.amount_payable, 1355730);
 });
 
+test('Harbour Oil again, all automatic: 194Q base from the year\'s purchases, final payment clears the advance', () => {
+  const hsd = { description: 'HSD', tds_section: '194Q', quantity: 20000, rate: 97.83, gst_rate: 0, tds_rate: 0.1 };
+  const { lines, totals } = computePayNote([hsd], {
+    tds194q: { prior: 3913400 }, // ₹50 lakh − ₹39,13,400 leaves ₹10,86,600 under the threshold
+    advance: { applies: true, override: null, unadjusted: 600000, raised: 600000, approvedBill: 3000000, final: true },
+  });
+  assert.equal(lines[0].tds_base, 870000);
+  assert.equal(totals.tds_total, 870);
+  assert.equal(totals.advance_adjusted, 600000);
+  assert.equal(totals.amount_payable, 1355730);
+  // Below the threshold there is no 194Q TDS at all; above it, all of it.
+  assert.equal(computePayNote([hsd], { tds194q: { prior: 0 } }).totals.tds_total, 0);
+  assert.equal(computePayNote([hsd], { tds194q: { prior: 6000000 } }).totals.tds_total, 1956.6);
+});
+
+test('bill follows quantity × rate less the approved discount; a typed bill wins', () => {
+  assert.equal(computeLine({ quantity: 3, rate: 1000, discount_pct: 10 }).bill_amount, 2700);
+  assert.equal(computeLine({ quantity: 4, rate: 1000, discount_pct: 10 }).bill_amount, 3600);
+  const typed = computeLine({ quantity: 4, rate: 1000, discount_pct: 10, bill_override: 3500 });
+  assert.equal(typed.bill_amount, 3500);
+  assert.equal(typed.bill_auto, 3600);
+});
+
+test('freight takes the line\'s GST and TDS rates unless typed over', () => {
+  const line = computeLine({ quantity: 1, rate: 1000, gst_rate: 18, tds_rate: 2, freight_amount: 500 });
+  assert.equal(line.freight_gst, 90);
+  assert.equal(line.freight_tds, 10);
+  assert.equal(computeLine({ quantity: 1, rate: 1000, gst_rate: 18, tds_rate: 2, freight_amount: 500, freight_gst_rate_override: 5, freight_tds_rate_override: 0 }).freight_gst, 25);
+});
+
+test('advance is adjusted in proportion to the share of the order billed', () => {
+  const advance = { applies: true, override: null, unadjusted: 500000, raised: 500000, approvedBill: 1000000, final: false };
+  const half = computePayNote([{ description: 'x', quantity: 1, rate: 400000 }], { advance });
+  assert.equal(half.totals.advance_auto, 200000);
+  assert.equal(half.totals.amount_payable, 200000);
+  const typed = computePayNote([{ description: 'x', quantity: 1, rate: 400000 }], { advance: { ...advance, override: 50000 } });
+  assert.equal(typed.totals.advance_adjusted, 50000);
+});
+
+test('LD: per week or part week, per day, flat, with a ceiling', () => {
+  const terms = { percentage: 0.5, dueDate: '2026-11-01', deliveryDate: '2026-11-16', base: 1000000 };
+  const week = computeLd({ ...terms, basis: 'per_week' });
+  assert.equal(week.days_late, 15);
+  assert.equal(week.periods, 3); // two weeks and a day
+  assert.equal(week.rate, 1.5);
+  assert.equal(week.amount, 15000);
+  assert.equal(computeLd({ ...terms, basis: 'per_day' }).amount, 75000);
+  assert.equal(computeLd({ ...terms, basis: 'flat' }).amount, 5000);
+  const capped = computeLd({ ...terms, basis: 'per_day', maxPercentage: 5 });
+  assert.equal(capped.rate, 5);
+  assert.equal(capped.capped, true);
+  assert.equal(computeLd({ ...terms, deliveryDate: '2026-10-30' }).amount, 0); // on time
+  assert.equal(computeLd({ ...terms, amountOverride: 10000 }).overridden, true);
+});
+
+test('LD comes off the final payment only once the preparer applies it', () => {
+  const line = { description: 'Pump', quantity: 1, rate: 1000000, gst_rate: 18 };
+  const ld = { applies: true, confirmed: false, percentage: 1, basis: 'per_week', dueDate: '2026-11-01', deliveryDate: '2026-11-08', otherBill: 0, approvedBill: 1000000, invoice: true };
+  const pending = computePayNote([line], { ld });
+  assert.equal(pending.totals.ld.amount, 10000);
+  assert.equal(pending.totals.amount_payable, 1180000);
+  const applied = computePayNote([line], { ld: { ...ld, confirmed: true } });
+  assert.equal(applied.totals.ld_amount, 10000);
+  assert.equal(applied.totals.gross_total, 1180000);
+  assert.equal(applied.totals.amount_payable, 1170000);
+  // The LD settles part of the value, so nothing is left owing.
+  const ledger = paymentLedger([paid({ gross_total: 1180000, amount_payable: 1170000, paid_amount: 1170000, ld_amount: 10000 })], { approvedGross: 1180000, approvedNet: 1180000 });
+  assert.equal(ledger.balance, 0);
+  assert.equal(ledger.ld_deducted, 10000);
+  assert.match(ldTermsText({ ld_applicable: true, ld_percentage: 0.5, ld_basis: 'per_week', ld_max_percentage: 5 }), /0\.5% per week .*up to 5%/);
+});
+
 test('freight carries its own GST and TDS, and held GST never exceeds the GST on the line', () => {
-  const line = computeLine({ quantity: 1, rate: 1000, gst_rate: 18, freight_amount: 100, freight_gst_rate: 18, freight_tds_rate: 1, gst_on_hold: 99999 });
+  const line = computeLine({ quantity: 1, rate: 1000, gst_rate: 18, freight_amount: 100, freight_gst_rate_override: 18, freight_tds_rate_override: 1, gst_on_hold: 99999 });
   assert.equal(line.freight_gst, 18);
   assert.equal(line.freight_tds, 1);
   assert.equal(line.gross_amount, 1298);
@@ -133,15 +205,19 @@ test('accounts readiness: verification, and an acknowledgement when over the app
 
 test('drafting: an advance milestone becomes one line; an invoice copies the approved lines', () => {
   const note = {
-    items: [{ id: 7, description: 'HSD', quantity: 20000, unit: 'Ltr', rate: 97.83, gst_rate: 0 }],
+    items: [{ id: 7, description: 'HSD', quantity: 20000, unit: 'Ltr', rate: 97.83, gst_rate: 0 }, { id: 8, description: 'Survey', quantity: 3, rate: 1000, amount: 2500, gst_rate: 18 }, { id: 9, description: 'Pipe', quantity: 10, rate: 100, discount_amount: 50, gst_rate: 18 }],
     deductions: { tds: { applicable: true, rate: 0.1, section: '194Q' } },
   };
   const advance = draftLines(note, { kind: 'milestone', isAdvance: true, milestone: { milestone: 'Advance', percent: 30, grossAmount: 600000, tdsAmount: 0 } });
   assert.equal(advance.length, 1);
-  assert.equal(advance[0].bill_amount, 600000);
+  assert.equal(computeLine(advance[0]).bill_amount, 600000);
   const invoice = draftLines(note, { kind: 'milestone', isAdvance: false, milestone: { milestone: 'Balance' } });
   assert.equal(invoice[0].source_note_item_id, 7);
   assert.equal(invoice[0].tds_rate, 0.1);
+  assert.equal(computeLine(invoice[0]).bill_amount, 1956600);
+  assert.equal(invoice[1].bill_override, 2500); // a lump sum stays as approved
+  assert.equal(computeLine(invoice[2]).bill_amount, 950); // the discount carries through
+  assert.equal(computeLine({ ...invoice[2], quantity: 5 }).bill_amount, 475);
   assert.equal(looksLikeAdvance({ milestone: 'Advance against PO' }), true);
   assert.equal(looksLikeAdvance({ milestone: 'Balance on delivery' }), false);
 });

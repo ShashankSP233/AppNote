@@ -8,6 +8,7 @@ import {
 } from './helpers.js';
 import { renderPdf } from './render.js';
 import { money, amountInWords, num, round2, slugify } from '../domain.js';
+import { ldTermsText } from '../paynote-calc.js';
 
 const COMPANY = process.env.COMPANY_NAME || 'Dharti Dredging & Infrastructure Limited';
 const THIS_NOTE = 'E2EFDA'; // the sheet's green "to be paid with this note"
@@ -57,33 +58,51 @@ function describe(payNote) {
 function columns(withFreight) {
   const cols = [
     { key: 'sr', label: 'Sr. No.', width: 4, align: ALIGN.CENTER },
-    { key: 'description', label: 'Description', width: withFreight ? 17 : 22, align: ALIGN.LEFT },
-    { key: 'invoice_no', label: 'Invoice No.', width: 7, align: ALIGN.CENTER },
+    { key: 'description', label: 'Description', width: withFreight ? 14 : 18, align: ALIGN.LEFT },
+    { key: 'invoice_no', label: 'Invoice No.', width: withFreight ? 6 : 7, align: ALIGN.CENTER },
     { key: 'invoice_date', label: 'Date', width: 6, align: ALIGN.CENTER },
-    { key: 'quantity', label: 'Qty / Days', width: 5, align: ALIGN.CENTER },
+    { key: 'quantity', label: 'Qty / Days', width: withFreight ? 4 : 5, align: ALIGN.CENTER },
     { key: 'rate', label: 'Rate', width: 6, align: ALIGN.RIGHT },
     { key: 'bill', label: 'Bill Amount (Rs.)', width: 7, align: ALIGN.RIGHT },
     { key: 'gst', label: 'GST on Bill Amount', width: 6, align: ALIGN.RIGHT },
-    { key: 'tds', label: 'Less TDS', width: 6, align: ALIGN.RIGHT },
   ];
   if (withFreight) {
     cols.push(
       { key: 'freight', label: 'Freight / Packing (At Actual)', width: 6, align: ALIGN.RIGHT },
       { key: 'freight_gst', label: 'GST on Freight', width: 5, align: ALIGN.RIGHT },
-      { key: 'freight_tds', label: 'Less TDS on Freight', width: 5, align: ALIGN.RIGHT },
     );
   }
+  // What the vendor's bill comes to before anything is held back.
+  cols.push({ key: 'total', label: 'Total Payable (before TDS)', width: 7, align: ALIGN.RIGHT });
+  cols.push({ key: 'tds', label: 'Less TDS', width: 6, align: ALIGN.RIGHT });
+  if (withFreight) cols.push({ key: 'freight_tds', label: 'Less TDS on Freight', width: 5, align: ALIGN.RIGHT });
   cols.push(
     { key: 'hold', label: 'GST on Hold', width: 6, align: ALIGN.RIGHT },
     { key: 'net', label: 'Net Payable', width: 7, align: ALIGN.RIGHT },
     { key: 'paid', label: 'Amount Paid', width: 7, align: ALIGN.RIGHT },
-    { key: 'remarks', label: 'Remarks', width: withFreight ? 9 : 11, align: ALIGN.CENTER },
+    { key: 'remarks', label: 'Remarks', width: withFreight ? 7 : 8, align: ALIGN.CENTER },
   );
   return cols;
 }
 
-function makeRow(cols, values, { bold = false, fill = null, remarksFill = null, color = COLOURS.INK } = {}) {
-  return row(cols.map((col) => {
+const isEmpty = (value) => value === undefined || value === null || value === '';
+
+/**
+ * One row of the sheet. With `merge`, the description runs on across the
+ * empty columns after it, so a summary row stays on one line.
+ */
+function makeRow(cols, values, { bold = false, fill = null, remarksFill = null, color = COLOURS.INK, merge = false } = {}) {
+  const spans = new Map();
+  if (merge) {
+    const at = cols.findIndex((col) => col.key === 'description');
+    let span = 1;
+    while (at + span < cols.length && isEmpty(values[cols[at + span].key])) span++;
+    spans.set(at, span);
+    for (let i = at + 1; i < at + span; i++) spans.set(i, 0);
+  }
+  return row(cols.flatMap((col, index) => {
+    const span = spans.has(index) ? spans.get(index) : 1;
+    if (span === 0) return [];
     const value = values[col.key] ?? '';
     const options = {
       width: col.width,
@@ -92,12 +111,13 @@ function makeRow(cols, values, { bold = false, fill = null, remarksFill = null, 
       bold,
       color,
       fill: col.key === 'remarks' && remarksFill ? remarksFill : fill,
+      span,
     };
     // A list of strings prints one per line.
     const content = Array.isArray(value)
       ? value.map((line, index) => para(line, { size: index ? SIZE - 1 : SIZE, bold, color: index ? COLOURS.MUTED : color, align: col.align, after: 0 }))
       : value;
-    return cell(content, options);
+    return [cell(content, options)];
   }));
 }
 
@@ -107,21 +127,23 @@ function bandRow(cols, label, fill = COLOURS.SOFT) {
 
 function headerBlock(payNote) {
   const note = payNote.note;
-  const line = (label, value, bold = true) => row([
-    cell(label, { width: 13, borders: NO_BORDER, bold: true, size: 8.5, after: 0 }),
-    cell(value || '', { width: 87, borders: NO_BORDER, bold, size: 8.5, after: 0 }),
-  ]);
+  // Two pairs to a line, so the header takes three lines, not five.
+  const pair = (label, value, width) => [
+    cell(label, { width: 11, borders: NO_BORDER, bold: true, size: 8.5, after: 0 }),
+    cell(value || '', { width, borders: NO_BORDER, bold: true, size: 8.5, after: 0 }),
+  ];
+  const line = (left, right = null) => row(right
+    ? [...pair(left[0], left[1], 51), ...pair(right[0], right[1], 27)]
+    : [pair(left[0], left[1], 51)[0], cell(left[1] || '', { span: 3, borders: NO_BORDER, bold: true, size: 8.5, after: 0 })]);
   return [
     para([
       text(COMPANY, { bold: true, size: 11, color: COLOURS.ACCENT }),
       text('   ·   PAY NOTE', { bold: true, size: 11 }),
     ], { align: ALIGN.CENTER, after: 4 }),
     table([
-      line('Vendor', note.vendor_name),
-      line('Goods', note.subject || note.item_description),
-      line('Approval Note-', note.note_no),
-      line('Pay Note No.', `${payNote.pay_note_no} · ${describe(payNote)}`),
-      line('Date of Preparation', dotDate(payNote.pay_note_date)),
+      line(['Vendor', note.vendor_name], ['Approval Note-', note.note_no]),
+      line(['Goods', note.subject || note.item_description], ['Date of Prep.', dotDate(payNote.pay_note_date)]),
+      line(['Pay Note No.', `${payNote.pay_note_no} · ${describe(payNote)}`]),
     ], { borders: NO_BORDER }),
     spacer(3),
   ];
@@ -129,15 +151,15 @@ function headerBlock(payNote) {
 
 function flags(payNote) {
   const blocks = [];
+  // One line each: the heading in bold, the detail after it.
+  const flag = (title, detail) => calloutBox([[text(`${title}  `, { bold: true }), text(detail || '')]], { tone: 'warn', boldFirst: false });
   if (payNote.kind === 'unscheduled') {
-    blocks.push(calloutBox(['NOT IN THE APPROVED PAYMENT SCHEDULE', payNote.unscheduled_reason || ''], { tone: 'warn' }));
+    blocks.push(flag('NOT IN THE APPROVED PAYMENT SCHEDULE', payNote.unscheduled_reason));
   }
   if (payNote.exceeds_approved) {
-    blocks.push(calloutBox([
-      'PURCHASES EXCEED THE APPROVED VALUE',
+    blocks.push(flag('PURCHASES EXCEED THE APPROVED VALUE',
       `Approved ₹${money(payNote.summary.ledger.approved_gross)}; purchased to date ₹${money(payNote.summary.ledger.purchased_gross)}.`
-        + (payNote.excess_ack_remark ? ` Accounts: ${payNote.excess_ack_remark}` : ''),
-    ], { tone: 'warn' }));
+        + (payNote.excess_ack_remark ? ` Accounts: ${payNote.excess_ack_remark}` : '')));
   }
   if (blocks.length) blocks.push(spacer(3));
   return blocks;
@@ -162,6 +184,7 @@ function approvalRows(payNote, cols) {
       rate: amount(item.rate),
       bill: amount(taxable),
       gst: amount(itemGst),
+      total: amount(taxable + itemGst),
       tds: amount(itemTds),
       net: amount(taxable + itemGst - itemTds),
     }));
@@ -171,9 +194,10 @@ function approvalRows(payNote, cols) {
     description: 'Total Amount',
     bill: amount(bill),
     gst: amount(totals?.gstTotal ?? gst),
+    total: amount(totals?.grandTotal ?? (bill + gst)),
     tds: amount(tds?.applicable ? tds.amount : tdsTotal),
     net: amount(payNote.approved_deductions?.netPayable ?? (bill + gst - tdsTotal)),
-  }, { bold: true }));
+  }, { bold: true, merge: true }));
   return rows;
 }
 
@@ -190,6 +214,7 @@ function lineValues(line, index) {
     rate: amount(line.rate),
     bill: amount(line.bill_amount),
     gst: amount(line.gst_amount),
+    total: amount(line.gross_amount),
     tds: tdsLabel,
     freight: amount(line.freight_amount),
     freight_gst: amount(line.freight_gst),
@@ -219,32 +244,41 @@ function actualRows(payNote, cols) {
         description: `${other.pay_note_no.split('/').pop()} · ${describe(other)}`,
         bill: amount(other.bill_total),
         gst: amount(other.gst_total),
+        total: amount(other.gross_total),
         tds: amount(other.tds_total),
         freight: amount(other.freight_total),
         hold: amount(other.gst_on_hold_total),
         net: amount(other.amount_payable),
         paid: amount(other.paid_amount),
         remarks: remarkFor(other),
-      }, { bold: true }));
+      }, { bold: true, merge: true }));
       return;
     }
 
-    rows.push(makeRow(cols, { sr: letter, description: describe(payNote) }, { bold: true }));
+    rows.push(makeRow(cols, { sr: letter, description: `${payNote.pay_note_no.split('/').pop()} · ${describe(payNote)}` }, { bold: true, merge: true }));
     payNote.items.forEach((line, lineIndex) => rows.push(makeRow(cols, lineValues(line, lineIndex))));
     if (num(payNote.advance_adjusted) > 0) {
-      rows.push(makeRow(cols, { description: 'Less: Advance already paid, adjusted', net: `(${amount(payNote.advance_adjusted)})` }));
+      rows.push(makeRow(cols, { description: 'Less: Advance already paid, adjusted', net: `(${amount(payNote.advance_adjusted)})` }, { merge: true }));
+    }
+    if (num(payNote.ld_amount) > 0) {
+      rows.push(makeRow(cols, {
+        description: `Less: Liquidated damages (LD) — ${ldWorking(payNote)}`,
+        net: `(${amount(payNote.ld_amount)})`,
+        remarks: 'LD deducted',
+      }, { merge: true }));
     }
     rows.push(makeRow(cols, {
       description: 'Amount to be paid with this note',
       bill: amount(payNote.bill_total),
       gst: amount(payNote.gst_total),
+      total: amount(payNote.gross_total),
       tds: amount(payNote.tds_total),
       freight: amount(payNote.freight_total),
       hold: amount(payNote.gst_on_hold_total),
       net: amount(payNote.amount_payable),
       paid: num(payNote.paid_amount) ? amount(payNote.paid_amount) : '',
       remarks: payNote.status === 'paid' ? `Paid on ${dotDate(payNote.payments.at(-1)?.paid_on)}` : 'To be paid with this note',
-    }, { bold: true, remarksFill: THIS_NOTE }));
+    }, { bold: true, remarksFill: THIS_NOTE, merge: true }));
   });
 
   // What is left once this note is paid.
@@ -257,8 +291,17 @@ function actualRows(payNote, cols) {
     hold: amount(ledger.gst_hold_outstanding),
     net: amount(after),
     remarks: ledger.gst_hold_outstanding > 0 ? 'Incl. GST on hold' : '',
-  }, { bold: true }));
+  }, { bold: true, merge: true }));
   return rows;
+}
+
+/** "15 days late: 1.5% on Rs. 10,00,000" */
+function ldWorking(payNote) {
+  const late = payNote.ld_days_late == null ? '' : `${payNote.ld_days_late} days late`;
+  const dates = '';
+  const rate = payNote.ld_rate != null ? `: ${num(payNote.ld_rate)}% on Rs. ${money(payNote.ld_base)}` : '';
+  const typed = Math.abs(num(payNote.ld_amount) - round2(num(payNote.ld_base) * num(payNote.ld_rate) / 100)) > 0.005 ? ', as revised' : '';
+  return `${late}${dates}${rate}${typed}`;
 }
 
 function signatures(payNote) {
@@ -276,10 +319,10 @@ function signatures(payNote) {
   }
   const width = Math.floor(100 / slots.length);
   return [
-    spacer(4),
+    spacer(2),
     table([
       row(slots.map((slot) => cell([
-        para(slot.role, { bold: true, size: 8, align: ALIGN.CENTER, after: 12 }),
+        para(slot.role, { bold: true, size: 8, align: ALIGN.CENTER, after: 8 }),
         para(slot.name || '', { size: 8, align: ALIGN.CENTER, after: 1 }),
         para(slot.decision === 'approved' ? `Approved ${stamp(slot.at)}`
           : slot.decision === 'submitted' ? `Submitted ${stamp(slot.at)}` : '',
@@ -302,6 +345,12 @@ function footer(payNote) {
   if (payNote.variance_explanation) notes.push(['Variance from approval: ', payNote.variance_explanation]);
   if (payNote.remarks) notes.push(['Remarks: ', payNote.remarks]);
   if (payNote.accounts_remark) notes.push(['Accounts: ', payNote.accounts_remark]);
+  if (payNote.ld_required) {
+    // The working is in the table; here only the terms and anything unusual.
+    const none = num(payNote.ld_amount) > 0 ? '' : payNote.ld_days_late === 0 ? ' Delivered on time: no LD.' : ' No LD deducted.';
+    const dates = payNote.ld_due_date ? ` Due ${dotDate(payNote.ld_due_date)}, delivered ${dotDate(payNote.ld_delivery_date)}.` : '';
+    notes.push(['LD terms: ', `${ldTermsText(payNote.note)}${dates}${none}${payNote.ld_remark ? ` ${payNote.ld_remark}` : ''}`]);
+  }
   for (const [label, value] of notes) {
     blocks.push(para([text(label, { bold: true, size: 8 }), text(value, { size: 8 })], { after: 2 }));
   }

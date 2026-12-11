@@ -1,40 +1,66 @@
-// Pay Note arithmetic. Pure functions only, so the server, the PDF and the
-// tests all agree on every figure.
+// Pay Note arithmetic. Pure functions with no dependencies beyond domain.js,
+// so the server, the PDF, the tests and the browser (served at /shared/) all
+// agree on every figure.
 //
 // A line follows the house Pay Note sheet:
-//   bill        = quantity × rate (unless a bill amount is given)
-//   GST         = bill × GST rate
-//   TDS         = TDS base (the bill, unless set) × TDS rate
-//   freight     = at actuals, with its own GST and TDS
-//   gross       = bill + GST + freight + freight GST
-//   net payable = gross − TDS − freight TDS − GST on hold
+//   bill          = quantity × rate, less the approved discount
+//   GST           = bill × GST rate
+//   TDS           = TDS base × TDS rate; the base is the bill, or for 194Q
+//                   only the part above the yearly ₹50 lakh threshold
+//   freight       = at actuals; its GST and TDS default to the line's rates
+//   total payable = bill + GST + freight + freight GST   (before any deduction)
+//   net payable   = total payable − TDS − freight TDS − GST on hold
 //
-// A Pay Note pays the sum of its lines' net payable, less any earlier
-// advance it adjusts.
+// A Pay Note pays the sum of its lines' net payable, less the advance it
+// adjusts and, on the final payment, the liquidated damages (LD).
+//
+// Every automatic figure has an override. A null override means "work it
+// out"; a number means someone typed it and it is used as it stands.
 
 import { num, round2 } from './domain.js';
 
 export const TOLERANCE = 1; // rupees; rounding differences below this are ignored
+export const TDS_194Q_THRESHOLD = 5000000; // ₹50 lakh of purchases from one seller in a year
+export const LD_BASES = ['per_week', 'per_day', 'flat'];
 
 const percent = (base, rate) => round2(num(base) * num(rate) / 100);
+const isBlank = (value) => value === '' || value === null || value === undefined;
+const given = (value) => (isBlank(value) ? null : num(value));
 
-/** Works out every derived figure on one line. */
-export function computeLine(line = {}) {
+/** True when a TDS section is 194Q (purchase of goods). */
+export const is194Q = (section) => /194\s*Q/i.test(String(section || ''));
+
+/** The bill a line works out to before anyone types over it. */
+export function autoBill(line) {
+  const gross = num(line.quantity, 1) * num(line.rate, 0);
+  return round2(gross * (1 - num(line.discount_pct, 0) / 100));
+}
+
+/**
+ * Works out every derived figure on one line. `autoTdsBase` is the base the
+ * Pay Note worked out for this line (194Q); without it TDS is on the bill.
+ */
+export function computeLine(line = {}, { autoTdsBase = null } = {}) {
   const quantity = num(line.quantity, 1);
   const rate = num(line.rate, 0);
-  const given = line.bill_amount;
-  const billAmount = given === '' || given === null || given === undefined
-    ? round2(quantity * rate)
-    : round2(given);
-  const gstAmount = percent(billAmount, line.gst_rate);
-  // TDS is on the bill unless Accounts sets another base (194Q, for one,
-  // applies only above the yearly threshold).
-  const baseGiven = line.tds_base;
-  const tdsBase = baseGiven === '' || baseGiven === null || baseGiven === undefined ? null : round2(baseGiven);
-  const tdsAmount = percent(tdsBase ?? billAmount, line.tds_rate);
+  const billAuto = autoBill(line);
+  const billOverride = given(line.bill_override);
+  const billAmount = billOverride ?? billAuto;
+  const gstRate = num(line.gst_rate, 0);
+  const gstAmount = percent(billAmount, gstRate);
+
+  const tdsRate = num(line.tds_rate, 0);
+  const tdsBaseOverride = given(line.tds_base_override);
+  const tdsBaseAuto = autoTdsBase === null ? billAmount : round2(Math.min(autoTdsBase, billAmount));
+  const tdsBase = tdsBaseOverride ?? tdsBaseAuto;
+  const tdsAmount = percent(tdsBase, tdsRate);
+
   const freightAmount = round2(num(line.freight_amount, 0));
-  const freightGst = percent(freightAmount, line.freight_gst_rate);
-  const freightTds = percent(freightAmount, line.freight_tds_rate);
+  const freightGstRate = given(line.freight_gst_rate_override) ?? gstRate;
+  const freightTdsRate = given(line.freight_tds_rate_override) ?? tdsRate;
+  const freightGst = freightAmount ? percent(freightAmount, freightGstRate) : 0;
+  const freightTds = freightAmount ? percent(freightAmount, freightTdsRate) : 0;
+
   const grossAmount = round2(billAmount + gstAmount + freightAmount + freightGst);
   // Never hold back more GST than the line actually carries.
   const gstOnHold = Math.min(round2(Math.max(0, num(line.gst_on_hold, 0))), round2(gstAmount + freightGst));
@@ -44,45 +70,154 @@ export function computeLine(line = {}) {
     ...line,
     quantity,
     rate,
+    discount_pct: num(line.discount_pct, 0),
+    bill_auto: billAuto,
+    bill_override: billOverride,
     bill_amount: billAmount,
-    gst_rate: num(line.gst_rate, 0),
+    gst_rate: gstRate,
     gst_amount: gstAmount,
+    tds_rate: tdsRate,
+    tds_base_auto: tdsBaseAuto,
+    tds_base_override: tdsBaseOverride,
     tds_base: tdsBase,
-    tds_rate: num(line.tds_rate, 0),
     tds_amount: tdsAmount,
     freight_amount: freightAmount,
-    freight_gst_rate: num(line.freight_gst_rate, 0),
+    freight_gst_rate_override: given(line.freight_gst_rate_override),
+    freight_gst_rate: freightGstRate,
     freight_gst: freightGst,
-    freight_tds_rate: num(line.freight_tds_rate, 0),
+    freight_tds_rate_override: given(line.freight_tds_rate_override),
+    freight_tds_rate: freightTdsRate,
     freight_tds: freightTds,
     gst_on_hold: gstOnHold,
-    gross_amount: grossAmount,
+    gross_amount: grossAmount, // the "total payable" before TDS and GST on hold
     net_payable: netPayable,
   };
 }
 
-/** Totals for a Pay Note from its lines and the advance it adjusts. */
-export function computePayNote(lines = [], { advanceAdjusted = 0 } = {}) {
-  const computed = lines.map(computeLine);
+/** Whole days from one YYYY-MM-DD date to another. */
+export function daysBetween(from, to) {
+  if (!from || !to) return null;
+  const day = (value) => Date.parse(`${String(value).slice(0, 10)}T00:00:00Z`);
+  const a = day(from); const b = day(to);
+  if (Number.isNaN(a) || Number.isNaN(b)) return null;
+  return Math.round((b - a) / 86400000);
+}
+
+/**
+ * Liquidated damages for late delivery.
+ *   per_week  LD % for every week or part week late
+ *   per_day   LD % for every day late
+ *   flat      LD % once, if late at all
+ * capped at the maximum %, and charged on the bill value before GST.
+ */
+export function computeLd({
+  percentage = 0, basis = 'per_week', maxPercentage = null,
+  dueDate = null, deliveryDate = null, base = 0, baseOverride = null, amountOverride = null,
+} = {}) {
+  const days = daysBetween(dueDate, deliveryDate);
+  const daysLate = days === null ? null : Math.max(0, days);
+  const late = daysLate || 0;
+  const periods = basis === 'per_day' ? late : basis === 'flat' ? (late > 0 ? 1 : 0) : Math.ceil(late / 7);
+  const cap = given(maxPercentage);
+  const rate = Math.round(Math.min(num(percentage) * periods, cap ?? 100, 100) * 10000) / 10000;
+  const ldBase = given(baseOverride) ?? round2(base);
+  const auto = percent(ldBase, rate);
+  const amount = given(amountOverride) ?? auto;
+  return {
+    days_late: daysLate,
+    periods,
+    rate,
+    capped: cap !== null && num(percentage) * periods > cap,
+    base_auto: round2(base),
+    base: ldBase,
+    auto,
+    amount: round2(Math.max(0, amount)),
+    overridden: given(amountOverride) !== null && Math.abs(given(amountOverride) - auto) > 0.005,
+  };
+}
+
+/**
+ * Totals for a Pay Note from its lines.
+ *
+ * `context` carries what the lines alone cannot know:
+ *   advance  { applies, override, unadjusted, raised, approvedBill, final }
+ *   tds194q  { prior }  purchases from this seller earlier in the year
+ *   ld       { applies, confirmed, percentage, basis, maxPercentage, dueDate,
+ *              deliveryDate, otherBill, approvedBill, invoice, baseOverride,
+ *              amountOverride }
+ * `advanceAdjusted` alone is still accepted, as a typed advance.
+ */
+export function computePayNote(lines = [], context = {}) {
+  // 194Q: TDS only on the purchases above the threshold, taken line by line.
+  let thresholdLeft = context.tds194q
+    ? Math.max(0, TDS_194Q_THRESHOLD - num(context.tds194q.prior)) : null;
+  const computed = lines.map((line) => {
+    let autoTdsBase = null;
+    if (thresholdLeft !== null && is194Q(line.tds_section)) {
+      const bill = given(line.bill_override) ?? autoBill(line);
+      autoTdsBase = round2(Math.max(0, bill - thresholdLeft));
+      thresholdLeft = Math.max(0, round2(thresholdLeft - bill));
+    }
+    return computeLine(line, { autoTdsBase });
+  });
   const sum = (key) => round2(computed.reduce((total, line) => total + num(line[key]), 0));
   const net = sum('net_payable');
-  const advance = round2(Math.max(0, num(advanceAdjusted)));
+  const billTotal = sum('bill_amount');
+
+  // Advance: by default each invoice adjusts the advance in proportion to the
+  // share of the order it bills; the final payment clears what is left.
+  const adv = context.advance || null;
+  let advanceAuto = 0;
+  let advanceOverride = given(context.advanceAdjusted);
+  if (adv) {
+    advanceOverride = given(adv.override);
+    if (adv.applies) {
+      const unadjusted = Math.max(0, num(adv.unadjusted));
+      const share = num(adv.approvedBill) > 0 ? billTotal / num(adv.approvedBill) : 1;
+      advanceAuto = adv.final ? unadjusted : Math.min(unadjusted, round2(num(adv.raised) * share));
+      advanceAuto = round2(Math.max(0, Math.min(advanceAuto, net)));
+    }
+  }
+  const advance = round2(Math.max(0, advanceOverride ?? advanceAuto));
+
+  // LD: on the final payment, once the preparer has applied it.
+  let ld = null;
+  if (context.ld?.applies) {
+    const l = context.ld;
+    const purchased = round2(num(l.otherBill) + (l.invoice ? billTotal : 0));
+    ld = computeLd({
+      percentage: l.percentage,
+      basis: l.basis,
+      maxPercentage: l.maxPercentage,
+      dueDate: l.dueDate,
+      deliveryDate: l.deliveryDate,
+      base: purchased > 0 ? purchased : num(l.approvedBill),
+      baseOverride: l.baseOverride,
+      amountOverride: l.amountOverride,
+    });
+    ld.applied = Boolean(l.confirmed);
+  }
+  const ldDeducted = ld?.applied ? ld.amount : 0;
+
   return {
     lines: computed,
     totals: {
-      bill_total: sum('bill_amount'),
+      bill_total: billTotal,
       gst_total: round2(sum('gst_amount') + sum('freight_gst')),
       freight_total: sum('freight_amount'),
       tds_total: round2(sum('tds_amount') + sum('freight_tds')),
       gst_on_hold_total: sum('gst_on_hold'),
-      gross_total: sum('gross_amount'),
+      gross_total: sum('gross_amount'), // total payable before TDS and GST on hold
       net_before_advance: net,
+      advance_auto: advanceAuto,
+      advance_override: advanceOverride,
       advance_adjusted: advance,
-      amount_payable: round2(net - advance),
+      ld,
+      ld_amount: ldDeducted,
+      amount_payable: round2(net - advance - ldDeducted),
     },
   };
 }
-
 // Pay Notes that no longer count towards anything.
 const DEAD = new Set(['cancelled', 'rejected']);
 const live = (payNote) => !DEAD.has(payNote.status);
@@ -118,7 +253,9 @@ export function paymentLedger(payNotes = [], { approvedGross = 0, approvedNet = 
   // Held GST is still owed, so it stays in the purchased value.
   const purchasedPayable = sum(purchases, (p) => num(p.gross_total) - num(p.tds_total));
   const value = Math.max(num(approvedNet), purchasedPayable, 0);
-  const balance = round2(value - paid);
+  // LD deducted from the vendor settles that much of the value without payment.
+  const ldDeducted = sum(counted, (p) => p.ld_amount);
+  const balance = round2(value - paid - ldDeducted);
 
   return {
     approved_gross: round2(approvedGross),
@@ -135,6 +272,7 @@ export function paymentLedger(payNotes = [], { approvedGross = 0, approvedNet = 
     gst_held: gstHeld,
     gst_released: gstReleasedPaid,
     gst_hold_outstanding: round2(Math.max(0, gstHeld - gstReleasedRaised)),
+    ld_deducted: ldDeducted,
   };
 }
 
@@ -179,4 +317,18 @@ export function varianceReasons(payNote, lines = [], { approvedItems = [], excee
     }
   }
   return reasons;
+}
+
+/** The LD terms in words, as the approval note and the Pay Note print them. */
+export function ldTermsText(note = {}) {
+  if (!note.ld_applicable) return 'Not applicable';
+  const has = (value) => value !== null && value !== undefined && value !== '';
+  let words = 'Applicable';
+  if (has(note.ld_days_after_activation)) words += ` after ${note.ld_days_after_activation} days from activation`;
+  if (has(note.ld_percentage)) {
+    const per = { per_week: ' per week (or part week) of delay', per_day: ' per day of delay', flat: ' once, if delivery is late' }[note.ld_basis || 'per_week'];
+    words += ` at ${num(note.ld_percentage)}%${per}`;
+  }
+  if (has(note.ld_max_percentage)) words += `, up to ${num(note.ld_max_percentage)}%`;
+  return `${words}, on the value before GST.`;
 }
