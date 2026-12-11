@@ -55,15 +55,15 @@ function describe(payNote) {
  * The columns. Freight columns appear only when some line carries freight,
  * so the common case stays readable.
  */
-function columns(withFreight) {
+function columns(withFreight, withLd = false) {
   const cols = [
     // Money columns are wide enough for an amount in crores on one line.
     { key: 'sr', label: 'Sr. No.', width: 3, align: ALIGN.CENTER },
-    { key: 'description', label: 'Description', width: withFreight ? 11 : 14, align: ALIGN.LEFT },
+    { key: 'description', label: 'Description', width: (withFreight ? 11 : 14) - (withLd ? 3 : 0), align: ALIGN.LEFT },
     { key: 'invoice_no', label: 'Invoice No.', width: withFreight ? 5 : 6, align: ALIGN.CENTER },
     { key: 'invoice_date', label: 'Date', width: 6, align: ALIGN.CENTER },
     { key: 'quantity', label: 'Qty / Days', width: 4, align: ALIGN.CENTER },
-    { key: 'rate', label: 'Rate', width: 7, align: ALIGN.RIGHT },
+    { key: 'rate', label: 'Rate', width: withLd ? 6 : 7, align: ALIGN.RIGHT },
     { key: 'bill', label: 'Bill Amount (Rs.)', width: 8, align: ALIGN.RIGHT },
     { key: 'gst', label: 'GST on Bill Amount', width: 7, align: ALIGN.RIGHT },
   ];
@@ -79,6 +79,10 @@ function columns(withFreight) {
   if (withFreight) cols.push({ key: 'freight_tds', label: 'Less TDS on Freight', width: 6, align: ALIGN.RIGHT });
   cols.push(
     { key: 'hold', label: 'GST on Hold', width: 6, align: ALIGN.RIGHT },
+  );
+  // Liquidated damages, when the approval note has LD terms.
+  if (withLd) cols.push({ key: 'ld', label: 'Less LD', width: 5, align: ALIGN.RIGHT });
+  cols.push(
     { key: 'net', label: 'Net Payable', width: 8, align: ALIGN.RIGHT },
     { key: 'paid', label: 'Amount Paid', width: 8, align: ALIGN.RIGHT },
     { key: 'remarks', label: 'Remarks', width: withFreight ? 6 : 7, align: ALIGN.CENTER },
@@ -266,6 +270,7 @@ function actualRows(payNote, cols) {
         tds: amount(other.tds_total),
         freight: amount(other.freight_total),
         hold: amount(other.gst_on_hold_total),
+        ld: amount(other.ld_amount),
         net: amount(other.amount_payable),
         paid: amount(other.paid_amount),
         remarks: remarkFor(other),
@@ -282,7 +287,7 @@ function actualRows(payNote, cols) {
     if (num(payNote.ld_amount) > 0) {
       rows.push(makeRow(cols, {
         description: `Less: Liquidated damages (LD) — ${ldWorking(payNote)}`,
-        net: `(${amount(payNote.ld_amount)})`,
+        ld: `(${amount(payNote.ld_amount)})`,
         remarks: 'LD deducted',
       }, { merge: true }));
     }
@@ -294,6 +299,7 @@ function actualRows(payNote, cols) {
       tds: amount(payNote.tds_total),
       freight: amount(payNote.freight_total),
       hold: amount(payNote.gst_on_hold_total),
+      ld: amount(payNote.ld_amount),
       net: amount(payNote.amount_payable),
       paid: num(payNote.paid_amount) ? amount(payNote.paid_amount) : '',
       remarks: payNote.status === 'paid' ? `Paid on ${dotDate(payNote.payments.at(-1)?.paid_on)}` : 'To be paid with this note',
@@ -395,7 +401,8 @@ function records(payNote) {
 
 export function buildPayNoteBlocks(payNote) {
   const withFreight = [...payNote.items, ...payNote.summary.pay_notes].some((x) => num(x.freight_amount ?? x.freight_total) > 0);
-  const cols = columns(withFreight);
+  const withLd = Boolean(payNote.note?.ld_applicable) || [payNote, ...payNote.summary.pay_notes].some((x) => num(x.ld_amount) > 0);
+  const cols = columns(withFreight, withLd);
   const head = row(cols.map((col) => headCell(col.label, { width: col.width, size: 7, align: ALIGN.CENTER })), { header: true });
   return [
     ...headerBlock(payNote),

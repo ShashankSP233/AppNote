@@ -64,19 +64,29 @@ function comparisonSummaryBlock(note) {
     return children;
   }
 
+  // Vendors side by side, one column each (lowest price first), as in the
+  // comparative statement; the particulars run down the left.
+  const vendors = summary.rows;
+  const labelWidth = 22;
+  const vendorWidth = (100 - labelWidth) / vendors.length;
   const rows = [row([
-    headCell('Vendor', { width: 55, align: ALIGN.LEFT }),
-    headCell('Landed price (₹)', { width: 27 }),
-    headCell('Selection', { width: 18 }),
+    headCell('Particulars', { width: labelWidth, align: ALIGN.LEFT }),
+    ...vendors.map((entry) => headCell(entry.vendor_name, { width: vendorWidth })),
   ], { header: true })];
 
-  for (const entry of summary.rows) {
-    rows.push(row([
-      cell(entry.vendor_name, { align: ALIGN.LEFT, bold: entry.is_selected }),
-      cell(entry.landed === null ? '—' : money(entry.landed), { align: ALIGN.RIGHT, bold: entry.is_selected }),
-      cell(entry.is_selected ? 'Selected' : '—', { align: ALIGN.CENTER, bold: entry.is_selected, color: entry.is_selected ? COLOURS.GOOD : COLOURS.INK }),
-    ]));
-  }
+  const line = (label, valueOf, options = {}) => rows.push(row([
+    cell(label, { align: ALIGN.LEFT, bold: true }),
+    ...vendors.map((entry) => cell(valueOf(entry), {
+      align: options.align || ALIGN.CENTER,
+      bold: entry.is_selected,
+      ...(options.colour ? { color: options.colour(entry) } : {}),
+    })),
+  ]));
+  line('Landed price (₹)', (entry) => (entry.landed === null ? '—' : money(entry.landed)), { align: ALIGN.RIGHT });
+  line('Price rank', (entry) => (entry.landed === null || !entry.price_rank ? '—' : `L${entry.price_rank}`));
+  line('Selection', (entry) => (entry.is_selected ? 'Selected' : '—'), {
+    colour: (entry) => (entry.is_selected ? COLOURS.GOOD : COLOURS.INK),
+  });
 
   children.push(table(rows, { borders: GRID }));
   children.push(para('Detailed comparison is in Annexure B.', {
