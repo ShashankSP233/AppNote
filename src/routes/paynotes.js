@@ -232,7 +232,11 @@ router.get('/', wrap(async (req, res) => {
 
 /** Pay Notes and closures waiting on the signed-in person. */
 router.get('/inbox', wrap(async (req, res) => {
-  const user = req.user;
+  res.json(await payNoteInbox(req.user));
+}));
+
+/** What the inbox and the dashboard show as waiting on `user`. */
+export async function payNoteInbox(user) {
   const candidates = await many(
     `SELECT p.id, p.note_id, p.pay_note_no, p.pay_note_date, p.kind, p.status, p.current_stage, p.amount_payable,
             p.prepared_by, p.updated_at, n.note_no, n.subject, sel.vendor_name AS selected_vendor,
@@ -277,8 +281,8 @@ router.get('/inbox', wrap(async (req, res) => {
     }
   }
 
-  res.json({ pay_notes: payNotes, closures });
-}));
+  return { pay_notes: payNotes, closures };
+}
 
 /** One approval note's payment page. */
 router.get('/note/:noteId', wrap(async (req, res) => {
