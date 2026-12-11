@@ -7,6 +7,9 @@ import { wrap, httpError, requireAuth, requireRole, audit, upload, storedPath } 
 import { loadNote } from '../notes-repo.js';
 import { extractFromFiles } from '../extract/index.js';
 import { applyLearnedConfidence, getLatestExtractionLearningReport } from '../extraction-learning.js';
+import { mergeExtractionCandidates, getStoredExtractionCandidate } from '../extraction-candidates.js';
+import { assertNoteEditable } from '../workflow-permissions.js';
+import { auditChange, auditListChange } from '../audit-changes.js';
 import { num, round2, panFromGstin, stateCodeFromGstin, isValidGstin } from '../domain.js';
 
 const router = express.Router();
@@ -24,12 +27,7 @@ async function requireNote(id) {
 }
 
 function assertEditable(note, user) {
-  if (!['draft', 'on_hold', 'rejected'].includes(note.status)) {
-    throw httpError(409, 'This note has been submitted and its quotations can no longer be changed.');
-  }
-  if (user.role !== 'admin' && note.prepared_by && note.prepared_by !== user.id) {
-    throw httpError(403, 'Only the person who prepared this note can change its quotations.');
-  }
+  assertNoteEditable(note, user);
 }
 
 /** Resolve a quotation vendor against SiteERP without creating a local master. */
@@ -164,7 +162,7 @@ router.post('/notes/:id/quotations', upload.array('files', 12), wrap(async (req,
         extraction?.confidence ?? null,
         extraction?.method || null,
         extraction?.warnings?.length ? extraction.warnings.join('\n') : null,
-        extraction ? JSON.stringify({ fields: extraction.fields, items: extraction.items, warnings: extraction.warnings }) : null,
+        extraction ? JSON.stringify(mergeExtractionCandidates(null, extraction)) : null,
         ['included', 'exclusive', 'unknown'].includes(pick('gst_treatment')) ? pick('gst_treatment') : 'unknown'],
     );
 
@@ -200,7 +198,11 @@ router.post('/notes/:id/quotations', upload.array('files', 12), wrap(async (req,
 
   await audit(req, {
     noteId, action: 'quotation_added', entity: 'quotation', entityId: quotation.id,
-    detail: { vendor: vendorName, source: extraction?.source, confidence: extraction?.confidence },
+    detail: { changes: [auditChange('quotation added', null, {
+      vendor: vendorName, source: extraction?.source || 'manual', method: extraction?.method || null,
+      quotation_ref: fields.quotation_ref || null, quoted_basic: fields.quoted_basic ?? null,
+      quoted_total: fields.quoted_total ?? null, lines: extraction?.items || [],
+    })].filter(Boolean) },
   });
 
   res.status(201).json({
@@ -325,7 +327,7 @@ router.post('/quotations/:id/revise', upload.array('files', 12), wrap(async (req
         extraction?.warnings?.length
           ? extraction.warnings.join('\n')
           : (carriedOver ? 'The lines were copied from the previous version. Check every price against the revised offer before confirming.' : null),
-        extraction ? JSON.stringify({ fields: extraction.fields, items: extraction.items, warnings: extraction.warnings }) : null,
+        extraction ? JSON.stringify(mergeExtractionCandidates(null, extraction)) : null,
         (previous.version_no || 1) + 1, previousId,
         body.revision_note?.trim() || null,
         body.received_on || null,
@@ -382,13 +384,10 @@ router.post('/quotations/:id/revise', upload.array('files', 12), wrap(async (req
 
   await audit(req, {
     noteId: previous.note_id, action: 'quotation_revised', entity: 'quotation', entityId: revision.created.id,
-    detail: {
-      vendor: previous.vendor_name,
-      from_version: previous.version_no || 1,
-      to_version: revision.created.version_no,
-      supersedes: previousId,
-      note: body.revision_note || null,
-    },
+    detail: { changes: [auditChange('quotation revision',
+      { version: previous.version_no || 1, reference: previous.quotation_ref, quoted_basic: previous.quoted_basic, quoted_total: previous.quoted_total },
+      { version: revision.created.version_no, reference: revision.created.quotation_ref,
+        quoted_basic: revision.created.quoted_basic, quoted_total: revision.created.quoted_total })].filter(Boolean) },
   });
 
   res.status(201).json({
@@ -435,37 +434,73 @@ router.post('/quotations/:id/reextract', wrap(async (req, res) => {
   const note = await requireNote(quotation.note_id);
   assertEditable(note, req.user);
 
-  const files = await many('SELECT * FROM quotation_files WHERE quotation_id = $1', [id]);
-  if (!files.length) throw httpError(400, 'There is no attachment on this quotation to read.');
-
-  const buffers = [];
-  for (const file of files) {
-    try {
-      buffers.push({
-        buffer: await fs.readFile(storedPath(file.stored_name)),
-        originalName: file.original_name,
-        mimeType: file.mime_type,
-      });
-    } catch {
-      // A missing file on disk should not stop the others.
-    }
-  }
-
-  if (!buffers.length) throw httpError(400, 'The attached files could not be read from disk.');
-
+  const previewOnly = req.body?.preview === true;
   let extraction;
-  try {
-    extraction = await extractFromFiles(buffers, { mode: req.body?.mode || undefined });
-  } catch (error) {
-    throw httpError(422, `The attachment could not be read. The saved quotation was left unchanged. ${error.message}`);
+  if (req.body?.candidate_id) {
+    const candidate = getStoredExtractionCandidate(quotation.extraction_raw, req.body.candidate_id);
+    if (!candidate) throw httpError(410, 'That reading has expired. Run the reader again to create a fresh preview.');
+    extraction = { ...candidate, ok: true };
+  } else {
+    const files = await many('SELECT * FROM quotation_files WHERE quotation_id = $1', [id]);
+    if (!files.length) throw httpError(400, 'There is no attachment on this quotation to read.');
+
+    const buffers = [];
+    for (const file of files) {
+      try {
+        buffers.push({
+          buffer: await fs.readFile(storedPath(file.stored_name)),
+          originalName: file.original_name,
+          mimeType: file.mime_type,
+        });
+      } catch {
+        // A missing file on disk should not stop the others.
+      }
+    }
+    if (!buffers.length) throw httpError(400, 'The attached files could not be read from disk.');
+
+    try {
+      extraction = await extractFromFiles(buffers, { mode: req.body?.mode || undefined });
+    } catch (error) {
+      throw httpError(422, `The attachment could not be read. The saved quotation was left unchanged. ${error.message}`);
+    }
+    if (!extraction.ok) {
+      throw httpError(422, `${extraction.warnings?.[0] || 'The attachment could not be read.'} The saved quotation was left unchanged.`);
+    }
+    extraction = await applyLearnedConfidence(extraction);
   }
-  if (!extraction.ok) {
-    throw httpError(422, `${extraction.warnings?.[0] || 'The attachment could not be read.'} The saved quotation was left unchanged.`);
+
+  const candidates = [];
+  for (const candidate of (extraction.candidates || [])) {
+    const adjusted = candidate.source === extraction.source
+      ? extraction
+      : await applyLearnedConfidence({ ...candidate, ok: true });
+    candidates.push(adjusted);
   }
-  extraction = await applyLearnedConfidence(extraction);
+  const archive = mergeExtractionCandidates(quotation.extraction_raw, { ...extraction, candidates });
+  if (previewOnly) {
+    await query('UPDATE quotations SET extraction_raw = $1, updated_at = now() WHERE id = $2', [JSON.stringify(archive), id]);
+    const candidate = archive.candidates.find((item) => item.source === extraction.source);
+    await audit(req, { noteId: quotation.note_id, action: 'quotation_extraction_previewed', entity: 'quotation', entityId: id });
+    return res.json({ candidate, candidates: archive.candidates });
+  }
+
+  const savedQuotation = note.quotations.find((item) => item.id === id);
+  const selectedFields = ['vendor_name', 'vendor_city', 'vendor_gstin', 'vendor_pan', 'quotation_ref',
+    'quotation_date', 'validity_days', 'delivery_days', 'delivery_text', 'delivery_basis', 'advance_percent',
+    'credit_days', 'retention_percent', 'payment_terms_text', 'gst_rate', 'quoted_basic', 'quoted_total'];
+  const extractionChanges = selectedFields.map((field) => auditChange(field,
+    savedQuotation?.[field], req.body?.candidate_id ? (extraction.fields?.[field] ?? null)
+      : (extraction.fields?.[field] ?? savedQuotation?.[field] ?? null))).filter(Boolean);
+  const oldQuotedItems = (savedQuotation?.items || []).map(({ line_no, description, hsn_sac, quantity, unit, rate, amount, gst_rate }) =>
+    ({ line_no, description, hsn_sac, quantity, unit, rate, amount, gst_rate }));
+  const newQuotedItems = (extraction.items || []).map(({ line_no, description, hsn_sac, quantity, unit, rate, amount, gst_rate }, index) =>
+    ({ line_no: line_no ?? index + 1, description, hsn_sac: hsn_sac || null, quantity: num(quantity, 1),
+      unit: unit || 'Nos', rate: num(rate, 0), amount: amount == null ? null : round2(amount), gst_rate: gst_rate ?? null }));
+  const lineChange = auditListChange('quotation lines', oldQuotedItems, newQuotedItems);
+  if (lineChange) extractionChanges.push(lineChange);
 
   await tx(async () => {
-    if (req.body?.replace_items !== false && extraction.items?.length) {
+    if (req.body?.replace_items !== false && (extraction.items?.length || req.body?.candidate_id)) {
       await query('DELETE FROM quotation_items WHERE quotation_id = $1', [id]);
       for (const [index, item] of (extraction.items || []).entries()) {
         const quantity = num(item.quantity, 1);
@@ -483,17 +518,24 @@ router.post('/quotations/:id/reextract', wrap(async (req, res) => {
 
     await query(
       `UPDATE quotations SET
-         vendor_name = CASE WHEN vendor_source_id IS NULL THEN COALESCE($1, vendor_name) ELSE vendor_name END,
-         vendor_gstin = CASE WHEN vendor_source_id IS NULL THEN COALESCE($2, vendor_gstin) ELSE vendor_gstin END,
-         vendor_pan = CASE WHEN vendor_source_id IS NULL THEN COALESCE($3, vendor_pan) ELSE vendor_pan END,
-         vendor_city = COALESCE($24, vendor_city),
-         quotation_ref = COALESCE($4, quotation_ref), quotation_date = COALESCE($5, quotation_date),
-         validity_days = COALESCE($6, validity_days), delivery_days = COALESCE($7, delivery_days),
-         delivery_text = COALESCE($8, delivery_text), delivery_basis = COALESCE($9, delivery_basis),
-         advance_percent = COALESCE($10, advance_percent), credit_days = COALESCE($11, credit_days),
-         retention_percent = COALESCE($12, retention_percent), payment_terms_text = COALESCE($13, payment_terms_text),
-         gst_rate = COALESCE($14, gst_rate), quoted_basic = COALESCE($15, quoted_basic),
-         quoted_total = COALESCE($16, quoted_total), gst_treatment = COALESCE($23, gst_treatment),
+         vendor_name = CASE WHEN vendor_source_id IS NULL THEN CASE WHEN $25 THEN $1 ELSE COALESCE($1, vendor_name) END ELSE vendor_name END,
+         vendor_gstin = CASE WHEN vendor_source_id IS NULL THEN CASE WHEN $25 THEN $2 ELSE COALESCE($2, vendor_gstin) END ELSE vendor_gstin END,
+         vendor_pan = CASE WHEN vendor_source_id IS NULL THEN CASE WHEN $25 THEN $3 ELSE COALESCE($3, vendor_pan) END ELSE vendor_pan END,
+         vendor_city = CASE WHEN $25 THEN $24 ELSE COALESCE($24, vendor_city) END,
+         quotation_ref = CASE WHEN $25 THEN $4 ELSE COALESCE($4, quotation_ref) END,
+         quotation_date = CASE WHEN $25 THEN $5 ELSE COALESCE($5, quotation_date) END,
+         validity_days = CASE WHEN $25 THEN $6 ELSE COALESCE($6, validity_days) END,
+         delivery_days = CASE WHEN $25 THEN $7 ELSE COALESCE($7, delivery_days) END,
+         delivery_text = CASE WHEN $25 THEN $8 ELSE COALESCE($8, delivery_text) END,
+         delivery_basis = CASE WHEN $25 THEN $9 ELSE COALESCE($9, delivery_basis) END,
+         advance_percent = CASE WHEN $25 THEN $10 ELSE COALESCE($10, advance_percent) END,
+         credit_days = CASE WHEN $25 THEN $11 ELSE COALESCE($11, credit_days) END,
+         retention_percent = CASE WHEN $25 THEN $12 ELSE COALESCE($12, retention_percent) END,
+         payment_terms_text = CASE WHEN $25 THEN $13 ELSE COALESCE($13, payment_terms_text) END,
+         gst_rate = CASE WHEN $25 THEN $14 ELSE COALESCE($14, gst_rate) END,
+         quoted_basic = CASE WHEN $25 THEN $15 ELSE COALESCE($15, quoted_basic) END,
+         quoted_total = CASE WHEN $25 THEN $16 ELSE COALESCE($16, quoted_total) END,
+         gst_treatment = CASE WHEN $25 THEN COALESCE($23, 'unknown') ELSE COALESCE($23, gst_treatment) END,
          source = $17, extraction_status = 'extracted', extraction_confidence = $18,
          extraction_method = $19, extraction_notes = $20, extraction_raw = $21,
          reviewed_by = NULL, reviewed_at = NULL, updated_at = now()
@@ -508,14 +550,15 @@ router.post('/quotations/:id/reextract', wrap(async (req, res) => {
         extraction.fields?.quoted_basic ?? null, extraction.fields?.quoted_total ?? null,
         extraction.source, extraction.confidence, extraction.method,
         extraction.warnings?.join('\n') || null,
-        JSON.stringify({ fields: extraction.fields, items: extraction.items, warnings: extraction.warnings }),
+        JSON.stringify(mergeExtractionCandidates(quotation.extraction_raw, { ...extraction, candidates })),
         id,
         ['included', 'exclusive', 'unknown'].includes(extraction.fields?.gst_treatment) ? extraction.fields.gst_treatment : null,
-        extraction.fields?.vendor_city || null],
+        extraction.fields?.vendor_city || null, Boolean(req.body?.candidate_id)],
     );
   });
 
-  await audit(req, { noteId: quotation.note_id, action: 'quotation_reextracted', entity: 'quotation', entityId: id });
+  await audit(req, { noteId: quotation.note_id, action: 'quotation_reextracted', entity: 'quotation', entityId: id,
+    detail: { changes: extractionChanges } });
 
   res.json({
     note: await loadNote(quotation.note_id),
@@ -538,7 +581,12 @@ router.patch('/quotations/:id', wrap(async (req, res) => {
   const b = req.body || {};
   const fields = [];
   const values = [];
-  const set = (column, value) => { values.push(value); fields.push(`${column} = $${values.length}`); };
+  const changes = [];
+  const set = (column, value) => {
+    const change = auditChange(column, existing[column], value);
+    if (change) changes.push(change);
+    values.push(value); fields.push(`${column} = $${values.length}`);
+  };
 
   const submittedName = b.vendor_name === undefined ? existing.vendor_name : String(b.vendor_name || '').trim();
   const nameUnchanged = submittedName === existing.vendor_name;
@@ -623,7 +671,8 @@ router.patch('/quotations/:id', wrap(async (req, res) => {
     warnings.push('That GSTIN does not pass the check digit. Confirm it on the GST portal.');
   }
 
-  await audit(req, { noteId: existing.note_id, action: 'quotation_updated', entity: 'quotation', entityId: id });
+  await audit(req, { noteId: existing.note_id, action: 'quotation_updated', entity: 'quotation', entityId: id,
+    detail: { changes } });
   res.json({ note: await loadNote(existing.note_id), warnings });
 }));
 
@@ -637,6 +686,18 @@ router.put('/quotations/:id/items', wrap(async (req, res) => {
   assertEditable(note, req.user);
 
   const items = Array.isArray(req.body?.items) ? req.body.items : [];
+  const existingQuote = note.quotations.find((item) => item.id === id);
+  const oldItems = (existingQuote?.items || []).map(({ line_no, description, specification, part_no, hsn_sac,
+    quantity, unit, rate, amount, gst_rate, is_optional, not_quoted, remarks }) => ({ line_no, description,
+    specification, part_no, hsn_sac, quantity, unit, rate, amount, gst_rate, is_optional, not_quoted, remarks }));
+  const newItems = items.filter((item) => item.description?.trim()).map((item, index) => ({
+    line_no: item.line_no ?? index + 1, description: item.description.trim(), specification: item.specification || null,
+    part_no: item.part_no || null, hsn_sac: item.hsn_sac || null, quantity: num(item.quantity, 1),
+    unit: item.unit || 'Nos', rate: num(item.rate, 0), amount: item.amount !== undefined && item.amount !== null && item.amount !== ''
+      ? round2(item.amount) : round2(num(item.quantity, 1) * num(item.rate, 0)),
+    gst_rate: item.gst_rate === '' || item.gst_rate === undefined ? null : num(item.gst_rate),
+    is_optional: Boolean(item.is_optional), not_quoted: Boolean(item.not_quoted), remarks: item.remarks || null,
+  }));
 
   await tx(async () => {
     await query('DELETE FROM quotation_items WHERE quotation_id = $1', [id]);
@@ -674,7 +735,8 @@ router.put('/quotations/:id/items', wrap(async (req, res) => {
     );
   });
 
-  await audit(req, { noteId: quotation.note_id, action: 'quotation_items_updated', entity: 'quotation', entityId: id });
+  await audit(req, { noteId: quotation.note_id, action: 'quotation_items_updated', entity: 'quotation', entityId: id,
+    detail: { changes: [auditListChange('quotation lines', oldItems, newItems)].filter(Boolean) } });
   res.json({ note: await loadNote(quotation.note_id) });
 }));
 
@@ -788,6 +850,7 @@ router.delete('/quotations/:id', wrap(async (req, res) => {
 
   const note = await requireNote(quotation.note_id);
   assertEditable(note, req.user);
+  const deletedQuotation = note.quotations.find((item) => item.id === id);
 
   const files = await many('SELECT stored_name FROM quotation_files WHERE quotation_id = $1', [id]);
 
@@ -823,7 +886,11 @@ router.delete('/quotations/:id', wrap(async (req, res) => {
 
   await audit(req, {
     noteId: quotation.note_id, action: 'quotation_deleted', entity: 'quotation', entityId: id,
-    detail: { vendor: quotation.vendor_name, version: quotation.version_no },
+    detail: { changes: [auditChange('quotation removed', {
+      vendor: deletedQuotation?.vendor_name || quotation.vendor_name,
+      quotation_ref: deletedQuotation?.quotation_ref || quotation.quotation_ref,
+      version: quotation.version_no, lines: deletedQuotation?.items || [],
+    }, null)].filter(Boolean) },
   });
   res.json({ note: await loadNote(quotation.note_id) });
 }));

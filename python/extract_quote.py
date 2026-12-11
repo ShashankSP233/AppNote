@@ -352,15 +352,40 @@ def find_pan(text: str, gstin: str | None) -> str | None:
 
 
 def find_reference(lines: list[str]) -> str | None:
-    patterns = [
-        re.compile(r"\b(?:quotation|quote|offer|proforma|pro forma|tax\s*invoice|invoice)\s*(?:no\.?|number|#|ref(?:erence)?)?\s*[:#-]\s*([A-Z0-9][A-Z0-9/_.-]{1,50})", re.I),
-        re.compile(r"\b(?:quotation|quote|offer|tax\s*invoice|invoice)\s*(?:no\.?|number|#|ref(?:erence)?)\s+([A-Z0-9][A-Z0-9/_.-]{1,50})", re.I),
-    ]
-    for pattern in patterns:
-        for line in lines[:50]:
-            match = pattern.search(line)
-            if match:
-                return match.group(1).rstrip(".,;)")
+    label = re.compile(
+        r"\b(?:quotation|quote|offer|proforma(?:\s+invoice)?|pro\s+forma|tax\s*invoice|invoice)"
+        r"\s*(?P<key>no\.?|number|#|ref(?:erence)?)?(?![A-Z])", re.I,
+    )
+    stopwords = {
+        "no", "number", "dated", "date", "ref", "reference", "original", "recipient", "copy",
+        "description", "amount", "customer", "supplier", "buyer", "consignee", "tax", "gst",
+    }
+
+    def candidate(value: str, allow_alpha: bool = False) -> str | None:
+        match = re.search(r"(?<![A-Z0-9])([A-Z0-9][A-Z0-9/_.-]{1,50})", value, re.I)
+        if not match:
+            return None
+        token = match.group(1).rstrip(".,;)")
+        if token.casefold() in stopwords or date_matches(token):
+            return None
+        # Identifiers generally contain digits or separators. This also avoids
+        # taking nearby column headings such as "Dated" or "Original" as a ref.
+        if not allow_alpha and not re.search(r"\d|[/_.-]", token):
+            return None
+        return token
+
+    for index, line in enumerate(lines[:50]):
+        for match in label.finditer(line):
+            value = candidate(line[match.end():], allow_alpha=bool(match.group("key")))
+            if value:
+                return value
+            # Many invoice PDFs print "Invoice No.   Dated" as the column header,
+            # then put the actual number and date on the next row.
+            if match.group("key"):
+                for following in lines[index + 1:index + 3]:
+                    value = candidate(following, allow_alpha=True)
+                    if value:
+                        return value
     return None
 
 
@@ -463,6 +488,22 @@ def find_totals(lines: list[str]):
         if not values:
             continue
         value = values[-1]
+        header_context = " ".join(lines[max(0, index - 4):index]).lower()
+        tax_table_total = (
+            re.search(r"\btotal\b", low)
+            and len(values) >= 3
+            and re.search(r"\bhsn(?:\s*/\s*sac)?\b", header_context)
+            and "taxable" in header_context
+            and "cgst" in header_context
+            and "sgst" in header_context
+        )
+        if tax_table_total:
+            # In an HSN tax summary, the Total row is ordered Taxable, CGST,
+            # SGST, Total Tax. These are all printed values; keep the first and
+            # last instead of mistaking the tax total for the basic or grand total.
+            basic_candidates.append((12, index, values[0]))
+            tax_totals.append((12, index, values[-1]))
+            continue
         if re.search(r"grand\s*total|net\s*(?:payable|amount)|total\s*(?:amount|value)(?:\s*(?:after|including|incl\.?|inclusive of)\s*(?:gst|tax))?|amount\s*payable|invoice total|total\s*(?:after|including|incl\.?|inclusive of)\s*(?:gst|tax)", low):
             grand_candidates.append((10, index, value))
         elif re.search(r"taxable\s*(?:value|amount)|total\s*taxable|total\s*before\s*tax|sub\s*-?\s*total|total\s*basic|basic\s*(?:value|amount)", low) and not re.search(r"\b(?:cgst|sgst|igst|gst)\b", low):
@@ -565,6 +606,8 @@ def parse_items(lines: list[str]):
                     header["unit"] = col
                 if re.search(r"rate|unit price|price", value):
                     header["rate"] = col
+                if re.search(r"\b(?:hsn|sac)(?:\s*/\s*(?:hsn|sac))?\b", value):
+                    header["hsn"] = col
                 adjacent_taxable_header = value.strip() == "taxable" and col + 1 < len(cells) and cells[col + 1].strip().lower() in {"value", "amount"}
                 if re.search(r"taxable\s*(?:value|amount)|amount\s*before\s*tax", value) or adjacent_taxable_header:
                     header["amount"] = col
@@ -578,10 +621,12 @@ def parse_items(lines: list[str]):
             header_index = index
             break
 
-    def add_item(line_no, description, qty, unit, rate, total, gst_rate=None, amount_derived=False):
+    def add_item(line_no, description, qty, unit, rate, total, gst_rate=None, amount_derived=False, hsn=None):
         description = re.sub(r"\s+", " ", description or "").strip(" .:-")
         if not description or len(description) < 2 or re.fullmatch(r"[\d.,/-]+", description):
             return
+        hsn_match = re.search(r"(?<!\d)(\d{2,8})(?!\d)", str(hsn or ""))
+        hsn = hsn_match.group(1) if hsn_match else None
         if total is None and rate is None:
             return
         if qty is not None and rate is not None and total is not None:
@@ -594,6 +639,7 @@ def parse_items(lines: list[str]):
         items.append({
             "line_no": line_no or len(items) + 1,
             "description": description,
+            "hsn_sac": hsn,
             "quantity": qty,
             "unit": unit or "Nos",
             "rate": rate,
@@ -628,6 +674,7 @@ def parse_items(lines: list[str]):
             unit = unit or qty_unit
             rate = number_cell(get("rate"))
             total = number_cell(get("amount"))
+            hsn = get("hsn")
             amount_derived = False
             gst_parts = [number_cell(cells[pos]) for pos in header.get("gst_rates", []) if pos < len(cells)]
             gst_parts = [part for part in gst_parts if part is not None]
@@ -643,7 +690,7 @@ def parse_items(lines: list[str]):
             if "amount" not in header and qty is not None and rate is not None:
                 total = round(qty * rate, 2)
                 amount_derived = True
-            add_item(line_no, desc, qty, unit, rate, total, gst_rate, amount_derived)
+            add_item(line_no, desc, qty, unit, rate, total, gst_rate, amount_derived, hsn)
         serials = [item["line_no"] for item in items if isinstance(item.get("line_no"), int)]
         if len(serials) > 1:
             missing = sorted((set(range(1, max(serials) + 1)) - set(serials)) if min(serials) > 1
@@ -672,7 +719,8 @@ def parse_items(lines: list[str]):
             qty = number_cell(cells[-4])
             unit = cells[-3]
             rate, total = number_cell(cells[-2]), number_cell(cells[-1])
-            description = " ".join(cells[:-4])
+            description_cells = cells[:-4]
+            hsn_cells = description_cells
         else:
             values = [(i, number_cell(c)) for i, c in enumerate(cells)]
             values = [(i, v) for i, v in values if v is not None]
@@ -681,8 +729,12 @@ def parse_items(lines: list[str]):
             (ri, rate), (ti, total) = values[-2], values[-1]
             if ti <= ri:
                 continue
-            description = " ".join(cells[:ri])
-        add_item(line_no, description, qty, unit, rate, total)
+            description_cells = cells[:ri]
+            hsn_cells = description_cells
+        hsn = next((match.group(1) for cell in hsn_cells
+                    if (match := re.search(r"(?<!\d)(\d{4,8})(?!\d)", cell))), None)
+        description = " ".join(cell for cell in description_cells if not hsn or hsn not in cell)
+        add_item(line_no, description, qty, unit, rate, total, hsn=hsn)
     return items, warnings
 
 

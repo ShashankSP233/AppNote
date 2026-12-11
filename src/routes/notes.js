@@ -5,6 +5,8 @@ import { wrap, httpError, requireAuth, audit, storedPath } from '../middleware.j
 import { loadNote, listNotes, allocateNoteNumber, assessAccountsReadiness } from '../notes-repo.js';
 import { round2, num } from '../domain.js';
 import { CRITERION_CATEGORIES } from '../comparison.js';
+import { assertNoteEditable, activeWorkflowStages, userHasOpenWorkflowStep } from '../workflow-permissions.js';
+import { auditChange, auditListChange } from '../audit-changes.js';
 
 const router = express.Router();
 
@@ -12,14 +14,16 @@ router.use(requireAuth);
 
 // The sequence of stages, and which role owns each one.
 const STAGE_ORDER = [
-  { type: 'accounts', status: 'pending_accounts', role: 'accounts', label: 'Accounts' },
-  { type: 'check', status: 'pending_check', role: 'checker', label: 'Checking' },
-  { type: 'verify', status: 'pending_verify', role: 'verifier', label: 'Verification' },
-  { type: 'approve', status: 'pending_approval', role: 'approver', label: 'Approval' },
+  { type: 'check', status: 'pending_check', role: 'checker', label: 'Checking', group: 1 },
+  { type: 'accounts', status: 'pending_check', role: 'accounts', label: 'Accounts', group: 1 },
+  { type: 'verify', status: 'pending_verify', role: 'verifier', label: 'Verification', group: 2 },
+  { type: 'approve_md', status: 'pending_approval', role: 'approver', label: 'Managing Director', group: 3 },
+  { type: 'approve_chairman', status: 'pending_approval', role: 'approver', label: 'Chairman', group: 4 },
 ];
 
 function stageFor(type) {
-  return STAGE_ORDER.find((s) => s.type === type) || null;
+  return STAGE_ORDER.find((s) => s.type === type)
+    || (type === 'approve' ? { type: 'approve', status: 'pending_approval', role: 'approver', label: 'Approval' } : null);
 }
 
 async function requireNote(id) {
@@ -55,14 +59,8 @@ async function invalidateAccountsReview(noteId) {
   );
 }
 
-/** A draft can only be edited by its preparer, or by an admin. */
 function assertEditable(note, user) {
-  if (!['draft', 'on_hold', 'rejected'].includes(note.status)) {
-    throw httpError(409, `This note is at the ${note.current_stage || note.status} stage and can no longer be edited. Put it on hold first.`);
-  }
-  if (user.role !== 'admin' && note.prepared_by && note.prepared_by !== user.id) {
-    throw httpError(403, 'Only the person who prepared this note can edit it.');
-  }
+  assertNoteEditable(note, user);
 }
 
 function normalizeNoteNumber(value) {
@@ -153,7 +151,7 @@ router.get('/', wrap(async (req, res) => {
 
 /** Notes waiting on the signed-in person. */
 router.get('/inbox', wrap(async (req, res) => {
-  const rows = await listNotes({ assignedTo: req.user.id, limit: 100 });
+  const rows = await listNotes({ assignedTo: req.user.id, assignedRole: req.user.role, limit: 100 });
   res.json({ notes: rows });
 }));
 
@@ -252,7 +250,12 @@ router.patch('/:id', wrap(async (req, res) => {
   const b = req.body || {};
   const fields = [];
   const values = [];
-  const set = (column, value) => { values.push(value); fields.push(`${column} = $${values.length}`); };
+  const changes = [];
+  const set = (column, value) => {
+    const change = auditChange(column, existing[column], value);
+    if (change) changes.push(change);
+    values.push(value); fields.push(`${column} = $${values.length}`);
+  };
 
   const allowed = ['subject', 'item_description', 'project_id', 'requisition_id', 'note_date',
     'mode_of_payment', 'payment_terms', 'transport_charges', 'delivery_terms',
@@ -286,7 +289,7 @@ router.patch('/:id', wrap(async (req, res) => {
     throw error;
   }
 
-  await audit(req, { noteId: id, action: 'note_updated', entity: 'note', entityId: id, detail: b });
+  await audit(req, { noteId: id, action: 'note_updated', entity: 'note', entityId: id, detail: { changes } });
   res.json({ note: await loadNote(id) });
 }));
 
@@ -321,6 +324,17 @@ router.put('/:id/items', wrap(async (req, res) => {
   assertEditable(note, req.user);
 
   const items = Array.isArray(req.body?.items) ? req.body.items : [];
+  const oldItems = note.items.map(({ line_no, description, specification, hsn_sac, quantity, unit, rate, amount,
+    discount_amount, supply_type, gst_rate, tds_section_override }) => ({ line_no, description, specification,
+    hsn_sac, quantity, unit, rate, amount, discount_amount, supply_type, gst_rate, tds_section_override }));
+  const newItems = items.filter((item) => item.description?.trim()).map((item, index) => ({
+    line_no: item.line_no ?? index + 1, description: item.description.trim(), specification: item.specification || null,
+    hsn_sac: item.hsn_sac || null, quantity: num(item.quantity, 1), unit: item.unit || 'Nos',
+    rate: num(item.rate, 0), amount: item.amount !== undefined && item.amount !== null && item.amount !== ''
+      ? round2(item.amount) : round2(num(item.quantity, 1) * num(item.rate, 0)),
+    discount_amount: num(item.discount_amount, 0), supply_type: item.supply_type || 'goods',
+    gst_rate: num(item.gst_rate, 18), tds_section_override: item.tds_section_override || null,
+  }));
 
   // Accounts' tax sign-off is preserved on any line that has not changed in a
   // way that affects tax, so editing a description does not silently discard
@@ -376,7 +390,8 @@ router.put('/:id/items', wrap(async (req, res) => {
     );
   });
 
-  await audit(req, { noteId: id, action: 'items_updated', entity: 'note', entityId: id, detail: { count: items.length } });
+  await audit(req, { noteId: id, action: 'items_updated', entity: 'note', entityId: id,
+    detail: { changes: [auditListChange('priced schedule', oldItems, newItems)].filter(Boolean) } });
   res.json({ note: await loadNote(id) });
 }));
 
@@ -400,13 +415,20 @@ router.post('/:id/items/from-quotation', wrap(async (req, res) => {
   if (!source.length) throw httpError(400, 'That quotation has no lines to copy.');
 
   const defaultGst = quotation.gst_rate ?? 18;
+  const offset = req.body?.replace === false ? note.items.length : 0;
+  const oldItems = note.items.map(({ line_no, description, specification, hsn_sac, quantity, unit, rate, amount, gst_rate }) =>
+    ({ line_no, description, specification, hsn_sac, quantity, unit, rate, amount, gst_rate }));
+  const copiedItems = source.map((item, index) => ({ line_no: offset + index + 1,
+    description: item.description, specification: item.specification || null, hsn_sac: item.hsn_sac || null,
+    quantity: num(item.quantity, 1), unit: item.unit || 'Nos', rate: num(item.rate, 0),
+    amount: item.amount !== null && item.amount !== undefined ? round2(item.amount)
+      : round2(num(item.quantity, 1) * num(item.rate, 0)), gst_rate: item.gst_rate ?? defaultGst }));
+  const newItems = req.body?.replace === false ? [...oldItems, ...copiedItems] : copiedItems;
 
   await tx(async () => {
     if (req.body?.replace !== false) {
       await query('DELETE FROM note_items WHERE note_id = $1', [id]);
     }
-    const offset = req.body?.replace === false ? note.items.length : 0;
-
     for (const [index, item] of source.entries()) {
       const quantity = num(item.quantity, 1);
       const rate = num(item.rate, 0);
@@ -426,7 +448,8 @@ router.post('/:id/items/from-quotation', wrap(async (req, res) => {
     }
   });
 
-  await audit(req, { noteId: id, action: 'items_from_quotation', entity: 'quotation', entityId: quotationId });
+  await audit(req, { noteId: id, action: 'items_from_quotation', entity: 'quotation', entityId: quotationId,
+    detail: { changes: [auditListChange('priced schedule', oldItems, newItems)].filter(Boolean) } });
   res.json({ note: await loadNote(id) });
 }));
 
@@ -479,7 +502,10 @@ router.post('/:id/select-vendor', wrap(async (req, res) => {
 
   await audit(req, {
     noteId: id, action: 'vendor_selected', entity: 'quotation', entityId: quotationId,
-    detail: { vendor: quotation.vendor_name, reason },
+    detail: { changes: [
+      auditChange('selected quotation', note.selected_quotation_id, quotationId),
+      auditChange('selection reason', note.selection_reason, reason),
+    ].filter(Boolean) },
   });
 
   res.json({ note: await loadNote(id), vendor_sync: vendorSync });
@@ -499,6 +525,18 @@ router.put('/:id/criteria', wrap(async (req, res) => {
   assertEditable(note, req.user);
 
   const criteria = Array.isArray(req.body?.criteria) ? req.body.criteria : [];
+  const normalizeCriteria = (rows) => rows.filter((item) => item.label?.trim()).map((item, index) => ({
+    line_no: item.line_no ?? index + 1, category: item.category || 'technical', label: item.label.trim(),
+    requirement: item.requirement || null, weight: num(item.weight, 1), is_mandatory: Boolean(item.is_mandatory),
+    values: Object.fromEntries(Object.entries(item.values || {}).sort(([a], [b]) => a.localeCompare(b))
+      .filter(([, value]) => value.value_text || (value.score !== '' && value.score != null)
+        || (value.complies !== '' && value.complies != null))
+      .map(([id, value]) => [id, { value_text: value.value_text || null,
+        score: value.score === '' || value.score == null ? null : num(value.score),
+        complies: value.complies === '' || value.complies == null ? null : Boolean(value.complies) }])),
+  }));
+  const previousCriteria = normalizeCriteria(note.criteria || []);
+  const updatedCriteria = normalizeCriteria(criteria);
   const validIds = new Set(note.quotations.map((q) => q.id));
 
   await tx(async () => {
@@ -539,7 +577,8 @@ router.put('/:id/criteria', wrap(async (req, res) => {
     }
   });
 
-  await audit(req, { noteId: id, action: 'criteria_updated', entity: 'note', entityId: id });
+  await audit(req, { noteId: id, action: 'criteria_updated', entity: 'note', entityId: id,
+    detail: { changes: [auditListChange('comparison criteria', previousCriteria, updatedCriteria)].filter(Boolean) } });
   res.json({ note: await loadNote(id) });
 }));
 
@@ -553,6 +592,16 @@ router.put('/:id/milestones', wrap(async (req, res) => {
   assertEditable(note, req.user);
 
   const milestones = Array.isArray(req.body?.milestones) ? req.body.milestones : [];
+  const normalizeMilestones = (rows) => rows.filter((item) => item.milestone?.trim()).map((item, index) => ({
+    line_no: item.line_no ?? index + 1, milestone: item.milestone.trim(), trigger_event: item.trigger_event || null,
+    due_offset_days: item.due_offset_days === '' || item.due_offset_days == null ? null : num(item.due_offset_days),
+    percent: item.percent === '' || item.percent == null ? null : num(item.percent),
+    basis: item.basis || 'grand_total',
+    fixed_amount: item.fixed_amount === '' || item.fixed_amount == null ? null : num(item.fixed_amount),
+    is_retention: Boolean(item.is_retention),
+  }));
+  const previousMilestones = normalizeMilestones(note.milestones || []);
+  const updatedMilestones = normalizeMilestones(milestones);
 
   await tx(async () => {
     await query('DELETE FROM payment_milestones WHERE note_id = $1', [id]);
@@ -573,7 +622,8 @@ router.put('/:id/milestones', wrap(async (req, res) => {
     }
   });
 
-  await audit(req, { noteId: id, action: 'milestones_updated', entity: 'note', entityId: id });
+  await audit(req, { noteId: id, action: 'milestones_updated', entity: 'note', entityId: id,
+    detail: { changes: [auditListChange('payment schedule', previousMilestones, updatedMilestones)].filter(Boolean) } });
   res.json({ note: await loadNote(id) });
 }));
 
@@ -595,8 +645,17 @@ router.post('/:id/request-edits', wrap(async (req, res) => {
 
   await tx(async () => {
     const current = await one('SELECT status, current_stage FROM approval_notes WHERE id = $1 FOR UPDATE', [id]);
-    const stage = STAGE_ORDER.find((item) => item.status === current?.status);
+    const active = activeWorkflowStages({ ...current, steps: note.steps });
+    const requestedStage = String(req.body?.stage_type || '').trim();
+    const stage = STAGE_ORDER.find((item) => active.includes(item.type)
+      && (!requestedStage || item.type === requestedStage)
+      && (req.user.role === 'admin' || item.role === req.user.role))
+      || (active.includes('approve') && (!requestedStage || requestedStage === 'approve')
+        && ['admin', 'approver'].includes(req.user.role) ? stageFor('approve') : null);
     if (!stage) throw httpError(409, 'Edits can only be requested while the note is in an approval stage.');
+    if (!userHasOpenWorkflowStep(note, req.user, [stage.type])) {
+      throw httpError(403, 'You do not have an open assigned step at this stage.');
+    }
 
     await query(
       `INSERT INTO note_edit_requests
@@ -638,10 +697,8 @@ router.post('/:id/submit', wrap(async (req, res) => {
     await tx(async () => {
       await invalidateAccountsReview(id);
 
-      let order = 1;
       for (const stage of STAGE_ORDER) {
-        await query('UPDATE workflow_steps SET step_order = $1 WHERE note_id = $2 AND step_type = $3', [order, id, stage.type]);
-        order += 1;
+        await query('UPDATE workflow_steps SET step_order = $1 WHERE note_id = $2 AND step_type = $3', [stage.group, id, stage.type]);
       }
       await query(
         `UPDATE workflow_steps
@@ -686,7 +743,7 @@ router.post('/:id/submit', wrap(async (req, res) => {
       throw httpError(400, `Choose valid reviewers for the ${stage.label.toLowerCase()} stage.`);
     }
     const users = ids.length
-      ? await many('SELECT id, full_name, role FROM users WHERE id = ANY($1::int[]) AND is_active', [ids])
+      ? await many('SELECT id, full_name, designation, role FROM users WHERE id = ANY($1::int[]) AND is_active', [ids])
       : [];
     if (users.length !== ids.length) {
       throw httpError(400, `A selected reviewer for the ${stage.label.toLowerCase()} stage is no longer active. Refresh the page and try again.`);
@@ -694,13 +751,28 @@ router.post('/:id/submit', wrap(async (req, res) => {
     if (users.some((user) => user.role !== stage.role && user.role !== 'admin')) {
       throw httpError(400, `Reviewers at the ${stage.label.toLowerCase()} stage must have the ${stage.role} role.`);
     }
+    if (stage.type === 'approve_md' && users.some((user) => !/managing director/i.test(`${user.designation || ''} ${user.full_name || ''}`))) {
+      throw httpError(400, 'The first approver must be designated as the Managing Director.');
+    }
+    if (stage.type === 'approve_chairman' && users.some((user) => !/chairman/i.test(`${user.designation || ''} ${user.full_name || ''}`))) {
+      throw httpError(400, 'The final approver must be designated as the Chairman.');
+    }
     assignedUsers.set(stage.type, users);
+  }
+  if ((assignedUsers.get('approve_md') || []).length !== 1) {
+    throw httpError(400, 'Choose exactly one Managing Director for the first approval signature.');
+  }
+  if ((assignedUsers.get('approve_chairman') || []).length !== 1) {
+    throw httpError(400, 'Choose exactly one Chairman for the final approval signature.');
+  }
+  const mdAssignees = new Set((assignedUsers.get('approve_md') || []).map((user) => user.id));
+  if ((assignedUsers.get('approve_chairman') || []).some((user) => mdAssignees.has(user.id))) {
+    throw httpError(400, 'The Managing Director and Chairman steps must be assigned to different people.');
   }
 
   await tx(async () => {
     await query('DELETE FROM workflow_steps WHERE note_id = $1', [id]);
 
-    let order = 1;
     for (const stage of STAGE_ORDER) {
       const list = assignedUsers.get(stage.type) || [];
 
@@ -709,7 +781,7 @@ router.post('/:id/submit', wrap(async (req, res) => {
           await query(
             `INSERT INTO workflow_steps (note_id, step_order, step_type, assignee_id, assignee_name, decision)
              VALUES ($1,$2,$3,$4,$5,'pending')`,
-            [id, order, stage.type, user.id, user.full_name],
+            [id, stage.group, stage.type, user.id, user.full_name],
           );
         }
       } else {
@@ -717,10 +789,9 @@ router.post('/:id/submit', wrap(async (req, res) => {
         await query(
           `INSERT INTO workflow_steps (note_id, step_order, step_type, decision)
            VALUES ($1,$2,$3,'pending')`,
-          [id, order, stage.type],
+          [id, stage.group, stage.type],
         );
       }
-      order += 1;
     }
 
     await query(
@@ -750,22 +821,28 @@ router.post('/:id/decision', wrap(async (req, res) => {
     throw httpError(400, 'Write a comment explaining the decision.');
   }
 
-  const stage = STAGE_ORDER.find((s) => s.status === note.status);
-  if (!stage) throw httpError(409, 'This note is not waiting on a decision.');
-
-  if (req.user.role !== 'admin' && req.user.role !== stage.role) {
-    throw httpError(403, `This note is at the ${stage.label.toLowerCase()} stage and needs a ${stage.role} to act on it.`);
-  }
+  const openStages = activeWorkflowStages(note);
+  if (!openStages.length) throw httpError(409, 'This note is not waiting on a decision.');
+  const stage = STAGE_ORDER.find((candidate) => openStages.includes(candidate.type)
+    && (req.user.role === 'admin' || candidate.role === req.user.role)
+    && note.steps.some((step) => step.step_type === candidate.type && step.decision === 'pending'
+      && (step.assignee_id == null || Number(step.assignee_id) === Number(req.user.id))));
+  const resolvedStage = stage || (openStages.includes('approve') && ['admin', 'approver'].includes(req.user.role)
+    && note.steps.some((step) => step.step_type === 'approve' && step.decision === 'pending'
+      && (step.assignee_id == null || Number(step.assignee_id) === Number(req.user.id))) ? stageFor('approve') : null);
+  if (!resolvedStage) throw httpError(403, 'There is no open approval step assigned to your role and account.');
+  const activeStage = resolvedStage;
+  const currentGroupOrder = Number(note.steps.find((step) => step.step_type === activeStage.type)?.step_order ?? activeStage.group ?? 1);
 
   // The accounts stage has its own gate.
-  if (stage.type === 'accounts' && decision === 'approved') {
+  if (activeStage.type === 'accounts' && decision === 'approved') {
     const accountsReadiness = assessAccountsReadiness(note);
     if (!accountsReadiness.canApprove) {
       throw httpError(422, 'The accounts checks are not complete.', { blocking: accountsReadiness.blocking });
     }
   }
 
-  const pending = note.steps.filter((s) => s.step_type === stage.type && s.decision === 'pending');
+  const pending = note.steps.filter((s) => s.step_type === activeStage.type && s.decision === 'pending');
   const mine = pending.find((s) => s.assignee_id === req.user.id)
     || pending.find((s) => s.assignee_id === null)
     || (stage.type === 'accounts' && req.user.role === 'accounts' ? pending[0] : null);
@@ -806,7 +883,7 @@ router.post('/:id/decision', wrap(async (req, res) => {
         `INSERT INTO workflow_comment_history
            (note_id, workflow_step_id, stage_type, actor_name, decision, comment, created_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-        [id, mine.id, stage.type, req.user.full_name, decision, comments, updatedStep.rows[0].decided_at],
+        [id, mine.id, activeStage.type, req.user.full_name, decision, comments, updatedStep.rows[0].decided_at],
       );
     }
 
@@ -828,28 +905,22 @@ router.post('/:id/decision', wrap(async (req, res) => {
     // Approved: move on only when every pending step at this stage is done.
     const stillPending = await one(
       `SELECT COUNT(*)::int AS count FROM workflow_steps
-        WHERE note_id = $1 AND step_type = $2 AND decision = 'pending'`,
-      [id, stage.type],
+        WHERE note_id = $1 AND step_order = $2 AND decision = 'pending'`,
+      [id, currentGroupOrder],
     );
 
     if (stillPending.count > 0) return;
 
-    // Follow the order saved on this note. New submissions use the updated
-    // Accounts → Checkers → Verification → Approvers flow; notes already in
-    // progress retain their original saved sequence.
+    // Advance only after the parallel Checker/Accounts group is complete.
     const nextStep = await one(
       `SELECT step_type
          FROM workflow_steps
         WHERE note_id = $1
-          AND step_order > (
-            SELECT COALESCE(MAX(step_order), 0)
-              FROM workflow_steps
-             WHERE note_id = $1 AND step_type = $2
-          )
+          AND step_order > $2
         GROUP BY step_type
         ORDER BY MIN(step_order), MIN(id)
         LIMIT 1`,
-      [id, stage.type],
+      [id, currentGroupOrder],
     );
     const next = nextStep ? stageFor(nextStep.step_type) : null;
 
@@ -875,7 +946,7 @@ router.post('/:id/decision', wrap(async (req, res) => {
 
   await audit(req, {
     noteId: id, action: `decision_${decision}`, entity: 'workflow_step', entityId: mine.id,
-    detail: { stage: stage.type, comments },
+    detail: { stage: activeStage.type, comments },
   });
 
   res.json({ note: await loadNote(id) });

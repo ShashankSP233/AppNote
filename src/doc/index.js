@@ -10,7 +10,7 @@
 
 import fs from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { buildFrontPage } from './approval-note.js';
+import { buildFrontPage, editHistoryAppendix } from './approval-note.js';
 import {
   requisitionAnnexure, reqflowRequisitionAnnexure, comparisonAnnexure, scheduleAnnexure, quotationAnnexure,
   isPdfFile, attachmentKey,
@@ -59,6 +59,10 @@ export function buildAnnexures(note) {
     });
   }
 
+  if (note.edit_history?.length) {
+    plan.push({ kind: 'change_history', title: 'Change history' });
+  }
+
   return plan.map((entry, index) => ({
     ...entry,
     letter: LETTERS[index] || `${LETTERS[Math.floor(index / 26) - 1]}${LETTERS[index % 26]}`,
@@ -93,11 +97,18 @@ function buildSections(note, { reqflowPageCount = 0, attachments = {} } = {}) {
 
   // --- The rest, portrait ---------------------------------------------------
   const blocks = [];
-  for (const annexure of annexures.filter((a) => !['requisition', 'comparison'].includes(a.kind))) {
+  for (const annexure of annexures.filter((a) => !['requisition', 'comparison', 'change_history'].includes(a.kind))) {
     if (annexure.kind === 'schedule') blocks.push(...scheduleAnnexure(note, annexure.letter));
     else if (annexure.kind === 'quotation') blocks.push(...quotationAnnexure(note, annexure.quotation, annexure.letter, { attachments }));
   }
   if (blocks.length) sections.push(portrait(blocks));
+
+  // --- Change history, an appendix at the very back -------------------------
+  const historyAnnexure = annexures.find((annexure) => annexure.kind === 'change_history');
+  if (historyAnnexure) {
+    const history = editHistoryAppendix(note, historyAnnexure.letter);
+    if (history.length) sections.push(portrait(history));
+  }
 
   return sections;
 }

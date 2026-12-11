@@ -85,7 +85,84 @@ async function createSchema() {
   await query(`ALTER TABLE quotations ADD COLUMN IF NOT EXISTS gst_treatment TEXT NOT NULL DEFAULT 'unknown'`);
   await query(`ALTER TABLE quotations DROP CONSTRAINT IF EXISTS quotations_gst_treatment_check`);
   await query(`ALTER TABLE quotations ADD CONSTRAINT quotations_gst_treatment_check CHECK (gst_treatment IN ('included','exclusive','unknown'))`);
+  await query(`UPDATE users SET role='accounts', designation='Head of Accounts'
+    WHERE lower(username)='abhishek' AND full_name='Abhishek Agarwal'`);
+  await migrateOpenApprovals();
   console.log('Schema is in place.');
+}
+
+async function migrateOpenApprovals() {
+  const openNotes = await query(
+    `SELECT DISTINCT n.id
+       FROM approval_notes n JOIN workflow_steps w ON w.note_id=n.id
+      WHERE w.step_type='approve'
+        AND n.status IN ('pending_check','pending_accounts','pending_verify','pending_approval','on_hold','rejected')`,
+  );
+  for (const { id: noteId } of openNotes.rows) {
+    const reviewers = await query(
+      `SELECT w.id AS step_id, w.step_order, w.assignee_id, w.assignee_name, w.decision, w.comments, w.decided_at,
+              u.full_name, u.designation
+         FROM workflow_steps w LEFT JOIN users u ON u.id=w.assignee_id
+        WHERE w.note_id=$1 AND w.step_type='approve' ORDER BY w.step_order,w.id`, [noteId]);
+    const approvers = await query(
+      `SELECT id, full_name, designation FROM users
+        WHERE is_active AND role='approver' ORDER BY id`,
+    );
+    const identifies = (person, role) => new RegExp(role === 'md' ? 'managing director' : 'chairman', 'i')
+      .test(`${person?.designation || ''} ${person?.full_name || ''}`);
+    const managingDirector = reviewers.rows.find((row) => row.assignee_id && identifies(row, 'md'))
+      || approvers.rows.find((user) => identifies(user, 'md'));
+    const chairman = reviewers.rows.find((row) => row.assignee_id && identifies(row, 'chairman'))
+      || approvers.rows.find((user) => identifies(user, 'chairman'));
+    if (!managingDirector || !chairman || Number(managingDirector.assignee_id ?? managingDirector.id)
+      === Number(chairman.assignee_id ?? chairman.id)) continue;
+
+    const baseOrder = Math.min(...reviewers.rows.map((row) => Number(row.step_order) || 1));
+    const mdRow = reviewers.rows.find((row) => Number(row.assignee_id) === Number(managingDirector.assignee_id ?? managingDirector.id));
+    const chairmanRow = reviewers.rows.find((row) => Number(row.assignee_id) === Number(chairman.assignee_id ?? chairman.id));
+    const usedIds = [mdRow?.step_id, chairmanRow?.step_id].filter(Boolean);
+    if (usedIds.length) {
+      await query('DELETE FROM workflow_steps WHERE note_id=$1 AND step_type=\'approve\' AND NOT (id=ANY($2::int[]))',
+        [noteId, usedIds]);
+    } else {
+      await query("DELETE FROM workflow_steps WHERE note_id=$1 AND step_type='approve'", [noteId]);
+    }
+
+    for (const [stageType, groupOrder, person, existing] of [
+      ['approve_md', baseOrder, managingDirector, mdRow],
+      ['approve_chairman', baseOrder + 1, chairman, chairmanRow],
+    ]) {
+      const userId = person.assignee_id ?? person.id;
+      const name = person.assignee_name || person.full_name;
+      if (existing) {
+        await query(
+          `UPDATE workflow_steps SET step_type=$1, step_order=$2, assignee_id=$3,
+             assignee_name=$4 WHERE id=$5`, [stageType, groupOrder, userId, name, existing.step_id]);
+      } else {
+        await query(
+          `INSERT INTO workflow_steps (note_id,step_order,step_type,assignee_id,assignee_name,decision)
+           VALUES ($1,$2,$3,$4,$5,'pending')`, [noteId, groupOrder, stageType, userId, name]);
+      }
+    }
+    const currentType = mdRow?.decision === 'approved' ? 'approve_chairman' : 'approve_md';
+    await query(`UPDATE approval_notes SET current_stage=CASE WHEN status='pending_approval' THEN $1 ELSE current_stage END
+      WHERE id=$2`, [currentType, noteId]);
+  }
+  await query(
+    `UPDATE workflow_steps checker
+        SET step_order = accounts.step_order
+       FROM workflow_steps accounts, approval_notes n
+      WHERE checker.note_id = accounts.note_id AND checker.note_id = n.id
+        AND checker.step_type = 'check' AND accounts.step_type = 'accounts'
+        AND checker.decision = 'pending' AND accounts.decision = 'pending'
+        AND n.status = 'pending_accounts'`,
+  );
+  await query(
+    `UPDATE approval_notes n SET status='pending_check', current_stage='check', updated_at=now()
+      WHERE n.status='pending_accounts'
+        AND EXISTS (SELECT 1 FROM workflow_steps w WHERE w.note_id=n.id AND w.step_type='check' AND w.decision='pending')
+        AND EXISTS (SELECT 1 FROM workflow_steps w WHERE w.note_id=n.id AND w.step_type='accounts' AND w.decision='pending')`,
+  );
 }
 
 async function seed() {
