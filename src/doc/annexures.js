@@ -374,7 +374,9 @@ export function scheduleAnnexure(note, letter) {
       cell(milestone.basis === 'basic' ? 'Basic' : milestone.basis === 'gst' ? 'GST' : milestone.basis === 'balance_gst' ? 'Balance + GST' : 'Gross', { align: ALIGN.CENTER, size: 8.5 }),
       cell([
         para(`₹${money(milestone.amount)}`, { bold: true, size: 9, after: 0 }),
-        para(`Gross ₹${money(milestone.grossAmount ?? milestone.amount)} · TDS −₹${money(milestone.tdsAmount || 0)} · TCS +₹${money(milestone.tcsAmount || 0)}`,
+        para(index === schedule.rows.length - 1
+          ? `Gross ₹${money(milestone.grossAmount ?? milestone.amount)} · TDS −₹${money(milestone.tdsAmount || 0)} · TCS +₹${money(milestone.tcsAmount || 0)}`
+          : `Gross ₹${money(milestone.grossAmount ?? milestone.amount)}${note.deductions.tds.applicable || note.deductions.tcs.applicable ? ' · TDS/TCS settled at final payment' : ''}`,
           { size: 7.5, color: COLOURS.MUTED, after: 0 }),
       ], { align: ALIGN.RIGHT }),
     ]));

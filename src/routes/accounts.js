@@ -4,8 +4,15 @@ import { wrap, httpError, requireAuth, requireRole, audit } from '../middleware.
 import { loadNote, assessAccountsReadiness } from '../notes-repo.js';
 import { TDS_SECTIONS, TCS_SECTIONS, GST_RATES, SUPPLY_TYPES, suggestTds, computeDeductions, TAX_DISCLAIMER } from '../tax.js';
 import { num, round2, isValidGstin, isValidPan, panFromGstin, constitutionFromPan, stateNameFromCode } from '../domain.js';
+import { assertAccountsStageEditable } from '../workflow-permissions.js';
+import { auditChange } from '../audit-changes.js';
 
 const router = express.Router();
+
+/** The Head of Accounts signs with their own name; other Accounts logins type one. */
+export function signsAsSelf(user) {
+  return /head of accounts/i.test(user?.designation || '');
+}
 
 router.use(requireAuth);
 
@@ -27,12 +34,7 @@ async function requireNote(id) {
 }
 
 function assertAccountsTabEditable(note, user) {
-  if (['accounts', 'admin'].includes(user.role)) return;
-  if (user.role !== 'preparer') throw httpError(403, 'Only the preparer and Accounts can edit this tab.');
-  if (!['draft', 'on_hold', 'rejected'].includes(note.status)) {
-    throw httpError(409, 'The preparer can edit Accounts details only while the note is a draft, on hold, or returned for edits.');
-  }
-  if (note.prepared_by !== user.id) throw httpError(403, 'Only the preparer can prepare these details.');
+  assertAccountsStageEditable(note, user);
 }
 
 const isAccountsReviewer = (user) => ['accounts', 'admin'].includes(user.role);
@@ -52,6 +54,7 @@ router.post('/notes/:id/tax-verify', requireRole('preparer', 'accounts', 'admin'
   if (!entries.length) throw httpError(400, 'Send the lines to verify.');
 
   const validIds = new Set(note.items.map((i) => i.id));
+  const changes = [];
 
   await tx(async () => {
     for (const entry of entries) {
@@ -67,6 +70,15 @@ router.post('/notes/:id/tax-verify', requireRole('preparer', 'accounts', 'admin'
 
       if (rate !== null && (rate < 0 || rate > 50)) {
         throw httpError(400, `${rate}% is not a sensible GST rate.`);
+      }
+      const previous = note.items.find((item) => item.id === itemId);
+      for (const [field, before, after] of [
+        ['confirmed GST rate', previous?.verified_gst_rate, verified ? rate : null],
+        ['tax verified', previous?.tax_verified, verified],
+        ['tax remark', previous?.tax_remark, entry.tax_remark || null],
+      ]) {
+        const change = auditChange(`line ${previous?.line_no || itemId} ${field}`, before, after);
+        if (change) changes.push(change);
       }
 
       // The casts matter: against an untyped NULL in the ELSE branch Postgres
@@ -104,7 +116,7 @@ router.post('/notes/:id/tax-verify', requireRole('preparer', 'accounts', 'admin'
 
   await audit(req, {
     noteId, action: 'tax_verified', entity: 'note', entityId: noteId,
-    detail: { lines: entries.length },
+    detail: { changes },
   });
 
   const refreshed = await loadNote(noteId, { includeSensitiveVendorDetails: true });
@@ -222,7 +234,7 @@ router.put('/notes/:id/accounts', requireRole('preparer', 'accounts', 'admin'), 
         workflow_reviewed_at)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
              $25,$26,$27,$28,$29,$30,
-             CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END,
+      CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END,
              now(),
              NULL::timestamptz)
      ON CONFLICT (note_id) DO UPDATE SET
@@ -297,7 +309,7 @@ router.put('/notes/:id/accounts', requireRole('preparer', 'accounts', 'admin'), 
 
   await audit(req, {
     noteId, action: 'accounts_updated', entity: 'note', entityId: noteId,
-    detail: { tds: deductions.tds, tcs: deductions.tcs },
+    detail: { changes: Object.keys(b).map((field) => auditChange(field, note.accounts?.[field], b[field])).filter(Boolean) },
   });
 
   res.json({
@@ -316,7 +328,11 @@ router.post('/notes/:id/accounts/confirm', requireRole('accounts', 'admin'), wra
   }
   if (!note.accounts) throw httpError(409, 'Save the Accounts tab before confirming it.');
 
-  const reviewerName = String(req.body?.reviewer_name || '').trim();
+  // The Head of Accounts signs in their own name. Any other Accounts login
+  // (such as the shared department account) names the person who checked it.
+  const reviewerName = signsAsSelf(req.user)
+    ? req.user.full_name
+    : String(req.body?.reviewer_name || '').trim();
   if (!reviewerName) throw httpError(400, 'Enter the name of the person who completed the Accounts check.');
   if (reviewerName.length > 120) throw httpError(400, 'The signer name must be 120 characters or fewer.');
 
@@ -333,7 +349,7 @@ router.post('/notes/:id/accounts/confirm', requireRole('accounts', 'admin'), wra
   );
   await audit(req, {
     noteId, action: 'accounts_review_confirmed', entity: 'note', entityId: noteId,
-    detail: { signer_name: { from: note.accounts.workflow_reviewer_name || null, to: reviewerName } },
+    detail: { changes: [auditChange('Accounts signer', note.accounts.workflow_reviewer_name || null, reviewerName)].filter(Boolean) },
   });
   res.json({ note: await loadNote(noteId, { includeSensitiveVendorDetails: true }) });
 }));
