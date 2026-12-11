@@ -10,6 +10,7 @@ import { notFound, errorHandler } from './middleware.js';
 import authRoutes from './routes/auth.js';
 import masterRoutes from './routes/masters.js';
 import noteRoutes from './routes/notes.js';
+import payNoteRoutes from './routes/paynotes.js';
 import quotationRoutes from './routes/quotations.js';
 import accountsRoutes from './routes/accounts.js';
 import documentRoutes from './routes/documents.js';
@@ -80,6 +81,7 @@ app.get('/api/health', async (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api', masterRoutes);
 app.use('/api/notes', noteRoutes);
+app.use('/api/paynotes', payNoteRoutes);
 app.use('/api', quotationRoutes);
 app.use('/api', accountsRoutes);
 app.use('/api', documentRoutes);

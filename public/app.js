@@ -701,7 +701,7 @@ const userHasWorkflowStep = (note, stageTypes = openApprovalStages(note)) => sta
   || note.steps.some((step) => stageTypes.includes(step.step_type)
     && REVIEW_ROLE[step.step_type] === state.user.role && step.decision === 'pending'
     && (step.assignee_id == null || Number(step.assignee_id) === Number(state.user.id)));
-const editable = (note) => ['approved', 'closed'].includes(note.status) ? false
+const editable = (note) => ['approved', 'pending_closure', 'closed'].includes(note.status) ? false
   : ['draft', 'on_hold', 'rejected'].includes(note.status)
     ? state.user.role === 'admin' || Number(note.prepared_by) === Number(state.user.id)
     : userHasWorkflowStep(note);
@@ -1894,7 +1894,7 @@ WIRE.items = (note) => {
 function accountsTab(note) {
   const isAccounts = ['accounts', 'admin'].includes(state.user.role);
   const isPreparer = state.user.role === 'preparer' && editing(note);
-  const canEdit = (isAccounts && !['approved', 'closed'].includes(note.status)) || isPreparer;
+  const canEdit = (isAccounts && !['approved', 'pending_closure', 'closed'].includes(note.status)) || isPreparer;
   const accounts = note.accounts || {};
   const accountsVerified = Boolean(accounts.workflow_reviewed_at && accounts.workflow_reviewer_name?.trim());
   const catalogue = state.taxCatalogue;
@@ -2023,7 +2023,7 @@ function accountsTab(note) {
     </div>
   </div>
 
-  ${isAccounts && !['approved', 'closed'].includes(note.status) ? `<div class="card"><div class="card-body" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+  ${isAccounts && !['approved', 'pending_closure', 'closed'].includes(note.status) ? `<div class="card"><div class="card-body" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
     <button class="btn primary" id="accounts-verified">${accountsVerified ? 'Update verifying person' : 'Accounts verified'}</button>
     <span class="muted">${accountsVerified ? `Confirmed by ${esc(accounts.workflow_reviewer_name)}. Any saved Accounts change clears this confirmation.` : 'This confirms the Accounts review and supplies the signer name.'}</span>
   </div></div>` : ''}

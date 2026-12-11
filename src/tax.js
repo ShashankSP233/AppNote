@@ -341,6 +341,7 @@ export function schedulePayments(milestones = [], {
     }
     precedingGross = round2(precedingGross + amount);
     return {
+      id: m.id ?? null,
       line_no: m.line_no ?? index + 1,
       milestone: m.milestone,
       trigger_event: m.trigger_event || null,

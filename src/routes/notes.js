@@ -932,7 +932,7 @@ router.post('/:id/decision', wrap(async (req, res) => {
     } else {
       await query(
         `UPDATE approval_notes
-            SET status = 'approved', current_stage = NULL, closed_at = now(), updated_at = now()
+            SET status = 'approved', current_stage = NULL, approved_at = now(), updated_at = now()
           WHERE id = $1`,
         [id],
       );
