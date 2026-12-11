@@ -8,7 +8,7 @@ import {
 import { assessPayNoteReadiness, assessPayNoteAccountsReadiness, draftLines, looksLikeAdvance } from '../src/paynotes-repo.js';
 
 test('Polestar manning sheet: 2% TDS, GST held back, food at actuals → ₹5,60,800', () => {
-  const crew = { quantity: 30, rate: 0, bill_override: 280000, gst_rate: 18, tds_rate: 2, gst_on_hold: 50400 };
+  const crew = { quantity: 30, rate: 0, bill_override: 280000, gst_rate: 18, tds_rate: 2, hold_gst: true };
   const { lines, totals } = computePayNote([
     { ...crew, description: 'All Crew - APS03', invoice_no: 'PMSPL/1027/26-27' },
     { ...crew, description: 'All Crew - APS04', invoice_no: 'PMSPL/1026/26-27' },
@@ -45,6 +45,14 @@ test('Harbour Oil again, all automatic: 194Q base from the year\'s purchases, fi
   // Below the threshold there is no 194Q TDS at all; above it, all of it.
   assert.equal(computePayNote([hsd], { tds194q: { prior: 0 } }).totals.tds_total, 0);
   assert.equal(computePayNote([hsd], { tds194q: { prior: 6000000 } }).totals.tds_total, 1956.6);
+});
+
+test('GST on hold: a ticked line holds all its GST, a typed amount holds part, unticked holds none', () => {
+  const line = { quantity: 1, rate: 10000, gst_rate: 18, freight_amount: 1000 };
+  assert.equal(computeLine({ ...line, hold_gst: true }).gst_on_hold, 1980); // GST on the bill and on freight
+  assert.equal(computeLine({ ...line, hold_gst: true, gst_on_hold_override: 500 }).gst_on_hold, 500);
+  assert.equal(computeLine({ ...line, hold_gst: false, gst_on_hold_override: 500 }).gst_on_hold, 0);
+  assert.equal(computeLine({ ...line, hold_gst: true }).net_payable, 11000);
 });
 
 test('bill follows quantity × rate less the approved discount; a typed bill wins', () => {
@@ -105,7 +113,7 @@ test('LD comes off the final payment only once the preparer applies it', () => {
 });
 
 test('freight carries its own GST and TDS, and held GST never exceeds the GST on the line', () => {
-  const line = computeLine({ quantity: 1, rate: 1000, gst_rate: 18, freight_amount: 100, freight_gst_rate_override: 18, freight_tds_rate_override: 1, gst_on_hold: 99999 });
+  const line = computeLine({ quantity: 1, rate: 1000, gst_rate: 18, freight_amount: 100, freight_gst_rate_override: 18, freight_tds_rate_override: 1, hold_gst: true, gst_on_hold_override: 99999 });
   assert.equal(line.freight_gst, 18);
   assert.equal(line.freight_tds, 1);
   assert.equal(line.gross_amount, 1298);
@@ -212,6 +220,8 @@ test('drafting: an advance milestone becomes one line; an invoice copies the app
   assert.equal(advance.length, 1);
   assert.equal(computeLine(advance[0]).bill_amount, 600000);
   const invoice = draftLines(note, { kind: 'milestone', isAdvance: false, milestone: { milestone: 'Balance' } });
+  assert.equal(invoice[0].hold_gst, false);
+  assert.equal(draftLines({ ...note, accounts: { gst_hold: true } }, { kind: 'milestone', isAdvance: false, milestone: { milestone: 'Balance' } })[0].hold_gst, true);
   assert.equal(invoice[0].source_note_item_id, 7);
   assert.equal(invoice[0].tds_rate, 0.1);
   assert.equal(computeLine(invoice[0]).bill_amount, 1956600);

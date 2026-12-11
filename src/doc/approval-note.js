@@ -263,6 +263,9 @@ function termsBlock(note) {
   if (note.payment_terms) children.push(bullet(`Payment Terms: ${note.payment_terms}`));
   if (note.delivery_terms) children.push(bullet(`Delivery/Dispatch: ${note.delivery_terms}`));
   children.push(bullet(`Liquidated damages (LD): ${ldTermsText(note)}`));
+  if (note.accounts?.gst_hold) {
+    children.push(bullet(`GST on hold: GST of Rs. ${money(note.totals?.gstTotal)} is held from the invoice payment and released separately${note.accounts.gst_hold_remark ? ` (${note.accounts.gst_hold_remark})` : ''}.`));
+  }
   return children;
 }
 

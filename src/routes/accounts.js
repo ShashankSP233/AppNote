@@ -220,6 +220,7 @@ router.put('/notes/:id/accounts', requireRole('preparer', 'accounts', 'admin'), 
     deductions.tcs.base, deductions.tcs.amount, b.tcs_remark || null,
     note.totals.basic, note.totals.gstTotal, note.totals.grandTotal, deductions.netPayable,
     b.remarks || null, isReviewer ? req.user.id : null, isReviewer,
+    b.gst_hold === true || b.gst_hold === 'true', b.gst_hold_remark ? String(b.gst_hold_remark).trim().slice(0, 1000) : null,
   ];
 
   await query(
@@ -231,12 +232,12 @@ router.put('/notes/:id/accounts', requireRole('preparer', 'accounts', 'admin'), 
         tds_applicable, tds_section, tds_rate, tds_base, tds_amount, tds_remark,
         tcs_applicable, tcs_section, tcs_rate, tcs_base, tcs_amount, tcs_remark,
         basic_amount, gst_amount, grand_total, net_payable, remarks, reviewed_by, reviewed_at, updated_at,
-        workflow_reviewed_at)
+        workflow_reviewed_at, gst_hold, gst_hold_remark)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
              $25,$26,$27,$28,$29,$30,
       CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END,
              now(),
-             NULL::timestamptz)
+             NULL::timestamptz, $32, $33)
      ON CONFLICT (note_id) DO UPDATE SET
         gst_number_checked = EXCLUDED.gst_number_checked,
         gst_status = EXCLUDED.gst_status,
@@ -266,6 +267,8 @@ router.put('/notes/:id/accounts', requireRole('preparer', 'accounts', 'admin'), 
         grand_total = EXCLUDED.grand_total,
         net_payable = EXCLUDED.net_payable,
         remarks = EXCLUDED.remarks,
+        gst_hold = EXCLUDED.gst_hold,
+        gst_hold_remark = EXCLUDED.gst_hold_remark,
         reviewed_by = CASE WHEN $31::boolean THEN EXCLUDED.reviewed_by ELSE accounts_review.reviewed_by END,
         reviewed_at = CASE WHEN $31::boolean THEN now() ELSE accounts_review.reviewed_at END,
         updated_at = now(),
