@@ -723,3 +723,197 @@ CREATE TABLE IF NOT EXISTS app_sessions (
   expire TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_app_sessions_expire ON app_sessions(expire);
+
+-- ---------------------------------------------------------------------------
+-- Pay Notes — one per payment made against an approved approval note
+-- ---------------------------------------------------------------------------
+-- An approved note stays open while it is being paid. It is closed by a final
+-- sign-off (closure_steps) once every payment is made or the balance is
+-- consciously short-closed.
+
+ALTER TABLE approval_notes DROP CONSTRAINT IF EXISTS approval_notes_status_check;
+ALTER TABLE approval_notes ADD CONSTRAINT approval_notes_status_check
+  CHECK (status IN ('draft','pending_check','pending_verify','pending_accounts',
+                    'pending_approval','on_hold','approved','pending_closure','rejected','closed'));
+ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS closure_requested_at TIMESTAMPTZ;
+ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS closure_requested_by INTEGER REFERENCES users(id);
+ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS closure_reason TEXT;
+ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS short_closed BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE TABLE IF NOT EXISTS pay_notes (
+  id                    SERIAL PRIMARY KEY,
+  note_id               INTEGER NOT NULL REFERENCES approval_notes(id) ON DELETE CASCADE,
+  seq                   INTEGER NOT NULL,
+  pay_note_no           TEXT NOT NULL UNIQUE,
+  pay_note_date         DATE NOT NULL DEFAULT CURRENT_DATE,
+  -- milestone: against a line of the approved schedule
+  -- unscheduled: not in the approved schedule; a reason is mandatory
+  -- gst_release: pays out GST held back on earlier Pay Notes
+  kind                  TEXT NOT NULL DEFAULT 'milestone'
+                        CHECK (kind IN ('milestone','unscheduled','gst_release')),
+  milestone_id          INTEGER REFERENCES payment_milestones(id) ON DELETE SET NULL,
+  milestone_snapshot    JSONB,
+  unscheduled_reason    TEXT,
+  -- An advance is paid before the invoice; later invoice Pay Notes adjust it.
+  is_advance            BOOLEAN NOT NULL DEFAULT FALSE,
+  advance_adjusted      NUMERIC(16,2) NOT NULL DEFAULT 0,
+  variance_explanation  TEXT,
+  remarks               TEXT,
+
+  -- Totals, recomputed from the lines on every save
+  bill_total            NUMERIC(16,2) NOT NULL DEFAULT 0,
+  gst_total             NUMERIC(16,2) NOT NULL DEFAULT 0,
+  freight_total         NUMERIC(16,2) NOT NULL DEFAULT 0,
+  tds_total             NUMERIC(16,2) NOT NULL DEFAULT 0,
+  gst_on_hold_total     NUMERIC(16,2) NOT NULL DEFAULT 0,
+  gross_total           NUMERIC(16,2) NOT NULL DEFAULT 0,
+  amount_payable        NUMERIC(16,2) NOT NULL DEFAULT 0,
+
+  exceeds_approved      BOOLEAN NOT NULL DEFAULT FALSE,
+  excess_ack_remark     TEXT,
+
+  -- Accounts confirms the tax treatment before approving its stage.
+  accounts_verified_at  TIMESTAMPTZ,
+  accounts_verified_by  INTEGER REFERENCES users(id),
+  accounts_signer_name  TEXT,
+  accounts_remark       TEXT,
+
+  prepared_by           INTEGER REFERENCES users(id),
+  prepared_by_name      TEXT,
+  status                TEXT NOT NULL DEFAULT 'draft'
+                        CHECK (status IN ('draft','pending_check','pending_verify','pending_approval',
+                                          'on_hold','rejected','pending_payment','paid','cancelled')),
+  current_stage         TEXT,
+  submitted_at          TIMESTAMPTZ,
+  approved_at           TIMESTAMPTZ,
+  paid_at               TIMESTAMPTZ,
+  cancelled_at          TIMESTAMPTZ,
+  cancel_reason         TEXT,
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (note_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_pay_notes_note ON pay_notes(note_id);
+CREATE INDEX IF NOT EXISTS idx_pay_notes_status ON pay_notes(status);
+
+CREATE TABLE IF NOT EXISTS pay_note_items (
+  id                  SERIAL PRIMARY KEY,
+  pay_note_id         INTEGER NOT NULL REFERENCES pay_notes(id) ON DELETE CASCADE,
+  line_no             INTEGER NOT NULL DEFAULT 1,
+  source_note_item_id INTEGER REFERENCES note_items(id) ON DELETE SET NULL,
+  description         TEXT NOT NULL,
+  invoice_no          TEXT,
+  invoice_date        DATE,
+  quantity            NUMERIC(14,3) NOT NULL DEFAULT 1,
+  unit                TEXT,
+  rate                NUMERIC(16,4) NOT NULL DEFAULT 0,
+  bill_amount         NUMERIC(16,2) NOT NULL DEFAULT 0,
+  gst_rate            NUMERIC(6,2) NOT NULL DEFAULT 0,
+  gst_amount          NUMERIC(16,2) NOT NULL DEFAULT 0,
+  tds_section         TEXT,
+  tds_rate            NUMERIC(6,3) NOT NULL DEFAULT 0,
+  tds_amount          NUMERIC(16,2) NOT NULL DEFAULT 0,
+  freight_amount      NUMERIC(16,2) NOT NULL DEFAULT 0,
+  freight_gst_rate    NUMERIC(6,2) NOT NULL DEFAULT 0,
+  freight_gst         NUMERIC(16,2) NOT NULL DEFAULT 0,
+  freight_tds_rate    NUMERIC(6,3) NOT NULL DEFAULT 0,
+  freight_tds         NUMERIC(16,2) NOT NULL DEFAULT 0,
+  gst_on_hold         NUMERIC(16,2) NOT NULL DEFAULT 0,
+  gross_amount        NUMERIC(16,2) NOT NULL DEFAULT 0,
+  net_payable         NUMERIC(16,2) NOT NULL DEFAULT 0,
+  remarks             TEXT
+);
+
+ALTER TABLE pay_note_items ADD COLUMN IF NOT EXISTS tds_base NUMERIC(16,2);
+
+CREATE INDEX IF NOT EXISTS idx_pay_note_items_pay_note ON pay_note_items(pay_note_id, line_no);
+
+-- Accounts records each transfer; one Pay Note can be paid in instalments.
+CREATE TABLE IF NOT EXISTS pay_note_payments (
+  id                  SERIAL PRIMARY KEY,
+  pay_note_id         INTEGER NOT NULL REFERENCES pay_notes(id) ON DELETE CASCADE,
+  paid_from_company   TEXT NOT NULL,
+  paid_from_account   TEXT NOT NULL,
+  payment_mode        TEXT NOT NULL DEFAULT 'NEFT/RTGS',
+  utr_reference       TEXT,
+  paid_on             DATE NOT NULL,
+  amount              NUMERIC(16,2) NOT NULL CHECK (amount > 0),
+  remarks             TEXT,
+  recorded_by         INTEGER REFERENCES users(id),
+  recorded_by_name    TEXT,
+  recorded_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pay_note_payments_pay_note ON pay_note_payments(pay_note_id);
+
+CREATE TABLE IF NOT EXISTS pay_note_steps (
+  id              SERIAL PRIMARY KEY,
+  pay_note_id     INTEGER NOT NULL REFERENCES pay_notes(id) ON DELETE CASCADE,
+  step_order      INTEGER NOT NULL,
+  step_type       TEXT NOT NULL
+                  CHECK (step_type IN ('check','accounts','verify','approve','approve_md','approve_chairman')),
+  assignee_id     INTEGER REFERENCES users(id),
+  assignee_name   TEXT,
+  decision        TEXT CHECK (decision IN ('pending','approved','rejected','on_hold')),
+  decided_at      TIMESTAMPTZ,
+  comments        TEXT,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pay_note_steps ON pay_note_steps(pay_note_id, step_order);
+CREATE INDEX IF NOT EXISTS idx_pay_note_steps_assignee ON pay_note_steps(assignee_id) WHERE decision = 'pending';
+
+CREATE TABLE IF NOT EXISTS pay_note_comment_history (
+  id              BIGSERIAL PRIMARY KEY,
+  pay_note_id     INTEGER NOT NULL REFERENCES pay_notes(id) ON DELETE CASCADE,
+  step_id         INTEGER REFERENCES pay_note_steps(id) ON DELETE SET NULL,
+  stage_type      TEXT NOT NULL,
+  actor_name      TEXT NOT NULL,
+  decision        TEXT NOT NULL CHECK (decision IN ('approved','rejected','on_hold')),
+  comment         TEXT NOT NULL,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pay_note_comments ON pay_note_comment_history(pay_note_id, created_at, id);
+
+CREATE TABLE IF NOT EXISTS pay_note_edit_requests (
+  id                SERIAL PRIMARY KEY,
+  pay_note_id       INTEGER NOT NULL REFERENCES pay_notes(id) ON DELETE CASCADE,
+  requested_by      INTEGER REFERENCES users(id),
+  requested_by_name TEXT NOT NULL,
+  requested_by_role TEXT NOT NULL,
+  stage_type        TEXT NOT NULL,
+  request_text      TEXT NOT NULL,
+  status            TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','resubmitted')),
+  requested_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  resubmitted_by    INTEGER REFERENCES users(id),
+  resubmitted_at    TIMESTAMPTZ
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_pending_pay_note_edit
+  ON pay_note_edit_requests(pay_note_id) WHERE status = 'pending';
+
+-- The final sign-off that closes an approval note once it has been paid.
+CREATE TABLE IF NOT EXISTS closure_steps (
+  id              SERIAL PRIMARY KEY,
+  note_id         INTEGER NOT NULL REFERENCES approval_notes(id) ON DELETE CASCADE,
+  step_order      INTEGER NOT NULL,
+  step_type       TEXT NOT NULL CHECK (step_type IN ('accounts','approve_md','approve_chairman')),
+  assignee_id     INTEGER REFERENCES users(id),
+  assignee_name   TEXT,
+  decision        TEXT CHECK (decision IN ('pending','approved','rejected')),
+  decided_at      TIMESTAMPTZ,
+  comments        TEXT,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_closure_steps_note ON closure_steps(note_id, step_order);
+
+-- Invoices and supporting documents uploaded on a Pay Note.
+ALTER TABLE quotation_files ADD COLUMN IF NOT EXISTS pay_note_id INTEGER REFERENCES pay_notes(id) ON DELETE CASCADE;
+ALTER TABLE quotation_files DROP CONSTRAINT IF EXISTS quotation_files_kind_check;
+ALTER TABLE quotation_files ADD CONSTRAINT quotation_files_kind_check
+  CHECK (kind IN ('quotation','requisition','other','invoice','supporting'));
+CREATE INDEX IF NOT EXISTS idx_quot_files_pay_note ON quotation_files(pay_note_id);

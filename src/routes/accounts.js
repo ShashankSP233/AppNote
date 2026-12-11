@@ -323,7 +323,7 @@ router.post('/notes/:id/accounts/confirm', requireRole('accounts', 'admin'), wra
   const noteId = Number(req.params.id);
   const note = await requireNote(noteId);
   assertAccountsTabEditable(note, req.user);
-  if (['approved', 'closed'].includes(note.status)) {
+  if (['approved', 'pending_closure', 'closed'].includes(note.status)) {
     throw httpError(409, 'Accounts verification cannot be changed after the note is fully approved.');
   }
   if (!note.accounts) throw httpError(409, 'Save the Accounts tab before confirming it.');
