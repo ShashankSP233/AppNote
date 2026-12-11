@@ -10,7 +10,6 @@ import { renderPdf } from './render.js';
 import { money, amountInWords, num, round2, slugify } from '../domain.js';
 import { ldTermsText } from '../paynote-calc.js';
 
-const COMPANY = process.env.COMPANY_NAME || 'Dharti Dredging & Infrastructure Limited';
 const THIS_NOTE = 'E2EFDA'; // the sheet's green "to be paid with this note"
 const SIZE = 7.5;
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -59,13 +58,13 @@ function columns(withFreight, withLd = false) {
   const cols = [
     // Money columns are wide enough for an amount in crores on one line.
     { key: 'sr', label: 'Sr. No.', width: 3, align: ALIGN.CENTER },
-    { key: 'description', label: 'Description', width: (withFreight ? 11 : 14) - (withLd ? 3 : 0), align: ALIGN.LEFT },
+    { key: 'description', label: 'Description', width: (withFreight ? 10 : 13) - (withLd ? 3 : 0), align: ALIGN.LEFT },
     { key: 'invoice_no', label: 'Invoice No.', width: withFreight ? 5 : 6, align: ALIGN.CENTER },
     { key: 'invoice_date', label: 'Date', width: 6, align: ALIGN.CENTER },
     { key: 'quantity', label: 'Qty / Days', width: 4, align: ALIGN.CENTER },
     { key: 'rate', label: 'Rate', width: withLd ? 6 : 7, align: ALIGN.RIGHT },
     { key: 'bill', label: 'Bill Amount (Rs.)', width: 8, align: ALIGN.RIGHT },
-    { key: 'gst', label: 'GST on Bill Amount', width: 7, align: ALIGN.RIGHT },
+    { key: 'gst', label: 'GST on Bill Amount', width: 8, align: ALIGN.RIGHT },
   ];
   if (withFreight) {
     cols.push(
@@ -141,10 +140,8 @@ function headerBlock(payNote) {
     ? [...pair(left[0], left[1], 51), ...pair(right[0], right[1], 27)]
     : [pair(left[0], left[1], 51)[0], cell(left[1] || '', { span: 3, borders: NO_BORDER, bold: true, size: 8.5, after: 0 })]);
   return [
-    para([
-      text(COMPANY, { bold: true, size: 11, color: COLOURS.ACCENT }),
-      text('   ·   PAY NOTE', { bold: true, size: 11 }),
-    ], { align: ALIGN.CENTER, after: 4 }),
+    // No company name: Pay Notes are raised for several branches.
+    para([text('PAY NOTE', { bold: true, size: 11 })], { align: ALIGN.CENTER, after: 4 }),
     table([
       line(['Vendor', note.vendor_name], ['Approval Note-', note.note_no]),
       line(['Goods', note.subject || note.item_description], ['Date of Prep.', dotDate(payNote.pay_note_date)]),
@@ -252,6 +249,25 @@ function remarkFor(other) {
   return 'In approval';
 }
 
+/**
+ * The advance this note adjusts, split over the columns it was paid in: the
+ * bill, freight and GST of the earlier advance Pay Notes, in the proportion
+ * of their full value this note takes up. Null when there is no earlier
+ * advance to split it by (the adjustment then shows against Net only).
+ */
+function advanceSplit(payNote) {
+  const adjusted = num(payNote.advance_adjusted);
+  if (!(adjusted > 0)) return null;
+  const advances = payNote.summary.pay_notes.filter((p) => p.is_advance && p.id !== payNote.id
+    && !['cancelled', 'rejected'].includes(p.status) && Number(p.seq) < Number(payNote.seq));
+  const gross = advances.reduce((total, p) => total + num(p.gross_total), 0);
+  if (!(gross > 0)) return null;
+  const share = Math.min(1, adjusted / gross);
+  const bill = round2(advances.reduce((total, p) => total + num(p.bill_total), 0) * share);
+  const freight = round2(advances.reduce((total, p) => total + num(p.freight_total), 0) * share);
+  return { bill, freight, gst: round2(adjusted - bill - freight), total: adjusted };
+}
+
 /** Earlier payments as one row each, then this note's lines in full. */
 function actualRows(payNote, cols) {
   const rows = [bandRow(cols, 'As per Actual Purchase')];
@@ -281,9 +297,21 @@ function actualRows(payNote, cols) {
     rows.push(makeRow(cols, { sr: letter, description: `${payNote.pay_note_no.split('/').pop()} · ${describe(payNote)}` }, { bold: true, merge: true }));
     const slab = Boolean(payNote.is_advance) || payNote.kind === 'gst_release';
     payNote.items.forEach((line, lineIndex) => rows.push(makeRow(cols, lineValues(line, lineIndex, { slab }))));
+    // What the advance already paid comes off every column, so the row below
+    // shows only what this note still pays for.
+    const split = advanceSplit(payNote);
+    const less = (value) => (num(value) > 0 ? `(${amount(value)})` : '');
     if (num(payNote.advance_adjusted) > 0) {
-      rows.push(makeRow(cols, { description: 'Less: Advance already paid, adjusted at its full value (TDS on it was deducted when it was paid)', net: `(${amount(payNote.advance_adjusted)})` }, { merge: true }));
+      rows.push(makeRow(cols, {
+        description: 'Less: Advance already paid, adjusted at its full value (TDS on it was deducted when it was paid)',
+        bill: split ? less(split.bill) : '',
+        gst: split ? less(split.gst) : '',
+        total: split ? less(split.total) : '',
+        freight: split ? less(split.freight) : '',
+        net: `(${amount(payNote.advance_adjusted)})`,
+      }, { merge: true }));
     }
+    const lessAdvance = (value, part) => amount(split ? round2(num(value) - part) : value);
     if (num(payNote.ld_amount) > 0) {
       rows.push(makeRow(cols, {
         description: `Less: Liquidated damages (LD) — ${ldWorking(payNote)}`,
@@ -293,11 +321,11 @@ function actualRows(payNote, cols) {
     }
     rows.push(makeRow(cols, {
       description: 'Amount to be paid with this note',
-      bill: amount(payNote.bill_total),
-      gst: amount(payNote.gst_total),
-      total: amount(payNote.gross_total),
+      bill: lessAdvance(payNote.bill_total, split?.bill),
+      gst: lessAdvance(payNote.gst_total, split?.gst),
+      total: lessAdvance(payNote.gross_total, split?.total),
       tds: amount(payNote.tds_total),
-      freight: amount(payNote.freight_total),
+      freight: lessAdvance(payNote.freight_total, split?.freight),
       hold: amount(payNote.gst_on_hold_total),
       ld: amount(payNote.ld_amount),
       net: amount(payNote.amount_payable),
@@ -435,7 +463,7 @@ export async function generatePayNotePdf(payNote) {
   const { pdf } = await renderPdf({
     sections: [buildPayNoteSection(payNote)],
     decorate: payNoteDecorator(),
-    info: { Title: `Pay Note ${payNote.pay_note_no}`, Author: COMPANY, Creator: COMPANY, Subject: payNote.note?.subject || '' },
+    info: { Title: `Pay Note ${payNote.pay_note_no}`, Subject: payNote.note?.subject || '' },
   });
   return pdf;
 }
