@@ -828,6 +828,43 @@ CREATE TABLE IF NOT EXISTS pay_note_items (
 
 ALTER TABLE pay_note_items ADD COLUMN IF NOT EXISTS tds_base NUMERIC(16,2);
 
+-- Automatic figures and what was typed over them. A NULL override means the
+-- figure is worked out (see src/paynote-calc.js); the plain columns above
+-- hold the figure actually used.
+ALTER TABLE pay_note_items ADD COLUMN IF NOT EXISTS discount_pct NUMERIC(14,8) NOT NULL DEFAULT 0;
+ALTER TABLE pay_note_items ADD COLUMN IF NOT EXISTS bill_override NUMERIC(16,2);
+ALTER TABLE pay_note_items ADD COLUMN IF NOT EXISTS tds_base_override NUMERIC(16,2);
+ALTER TABLE pay_note_items ADD COLUMN IF NOT EXISTS freight_gst_rate_override NUMERIC(6,2);
+ALTER TABLE pay_note_items ADD COLUMN IF NOT EXISTS freight_tds_rate_override NUMERIC(6,3);
+
+-- The final payment on an approval note clears the advance and carries the LD.
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS is_final BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS advance_override NUMERIC(16,2);
+-- Liquidated damages: the preparer types the dates, the LD is worked out
+-- from the approval note's terms, and it is deducted once the preparer applies it.
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_due_date DATE;
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_delivery_date DATE;
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_base_override NUMERIC(16,2);
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_amount_override NUMERIC(16,2);
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_remark TEXT;
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_days_late INTEGER;
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_rate NUMERIC(8,4);
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_base NUMERIC(16,2);
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_assessed NUMERIC(16,2) NOT NULL DEFAULT 0;
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_amount NUMERIC(16,2) NOT NULL DEFAULT 0;
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_confirmed_at TIMESTAMPTZ;
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_confirmed_by INTEGER REFERENCES users(id);
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_confirmed_name TEXT;
+
+-- How LD grows with the delay, and its ceiling.
+ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS ld_basis TEXT NOT NULL DEFAULT 'per_week';
+ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS ld_max_percentage NUMERIC(6,2);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'approval_notes_ld_basis_check') THEN
+    ALTER TABLE approval_notes ADD CONSTRAINT approval_notes_ld_basis_check CHECK (ld_basis IN ('per_week','per_day','flat'));
+  END IF;
+END $$;
+
 CREATE INDEX IF NOT EXISTS idx_pay_note_items_pay_note ON pay_note_items(pay_note_id, line_no);
 
 -- Accounts records each transfer; one Pay Note can be paid in instalments.

@@ -8,6 +8,7 @@ import {
   labelledBox, calloutBox, themed, ALIGN, BOX, GRID, NO_BORDER, COLOURS,
 } from './helpers.js';
 import { money, qty, amountInWords, formatDate, num } from '../domain.js';
+import { ldTermsText } from '../paynote-calc.js';
 
 const COMPANY = process.env.COMPANY_NAME || 'Dharti Dredging & Infrastructure Limited';
 
@@ -261,9 +262,7 @@ function termsBlock(note) {
   if (note.transport_charges) children.push(bullet(`Transportation Charges: ${note.transport_charges}`));
   if (note.payment_terms) children.push(bullet(`Payment Terms: ${note.payment_terms}`));
   if (note.delivery_terms) children.push(bullet(`Delivery/Dispatch: ${note.delivery_terms}`));
-  children.push(bullet(note.ld_applicable
-    ? `Liquidated damages (LD): Applicable${note.ld_days_after_activation != null ? ` after ${note.ld_days_after_activation} days from activation` : ''}${note.ld_percentage != null ? ` at ${note.ld_percentage}%` : ''}.`
-    : 'Liquidated damages (LD): Not applicable.'));
+  children.push(bullet(`Liquidated damages (LD): ${ldTermsText(note)}`));
   return children;
 }
 

@@ -260,13 +260,14 @@ router.patch('/:id', wrap(async (req, res) => {
   const allowed = ['subject', 'item_description', 'project_id', 'requisition_id', 'note_date',
     'mode_of_payment', 'payment_terms', 'transport_charges', 'delivery_terms',
     'place_of_supply', 'supply_state_code', 'status_label', 'selection_reason',
-    'ld_applicable', 'ld_days_after_activation', 'ld_percentage'];
+    'ld_applicable', 'ld_days_after_activation', 'ld_percentage', 'ld_basis', 'ld_max_percentage'];
 
   for (const key of allowed) {
     if (b[key] !== undefined) {
       if (key === 'ld_applicable') set(key, b[key] === true || b[key] === 'true');
       else if (key === 'ld_days_after_activation') set(key, b[key] === '' ? null : Math.max(0, Math.trunc(Number(b[key]))));
-      else if (key === 'ld_percentage') set(key, b[key] === '' ? null : Number(b[key]));
+      else if (key === 'ld_percentage' || key === 'ld_max_percentage') set(key, b[key] === '' || b[key] === null ? null : Number(b[key]));
+      else if (key === 'ld_basis') set(key, ['per_week', 'per_day', 'flat'].includes(b[key]) ? b[key] : 'per_week');
       else set(key, b[key] === '' ? null : b[key]);
     }
   }

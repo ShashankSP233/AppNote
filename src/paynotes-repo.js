@@ -2,9 +2,9 @@
 
 import { one, many } from './db.js';
 import { loadNote, effectiveGstRate, lineAmount } from './notes-repo.js';
-import { num, round2 } from './domain.js';
+import { num, round2, panFromGstin } from './domain.js';
 import {
-  computePayNote, paymentLedger, paymentStatus, varianceReasons, TOLERANCE,
+  computePayNote, paymentLedger, paymentStatus, varianceReasons, ldTermsText, is194Q, TOLERANCE,
 } from './paynote-calc.js';
 import { suggestedAssignments } from './workflow-engine.js';
 
@@ -78,6 +78,8 @@ export async function listPaymentNotes({ search = null, status = null } = {}) {
             (SELECT COUNT(*) FROM pay_notes p WHERE p.note_id = n.id AND p.status NOT IN ('cancelled','rejected'))::int AS pay_note_count,
             (SELECT COALESCE(SUM(pp.amount), 0) FROM pay_note_payments pp JOIN pay_notes p ON p.id = pp.pay_note_id
               WHERE p.note_id = n.id AND p.status NOT IN ('cancelled','rejected')) AS paid,
+            (SELECT COALESCE(SUM(p.ld_amount), 0) FROM pay_notes p
+              WHERE p.note_id = n.id AND p.status NOT IN ('cancelled','rejected')) AS ld_deducted,
             (SELECT COALESCE(SUM(p.amount_payable), 0) FROM pay_notes p
               WHERE p.note_id = n.id AND p.status IN ('draft','pending_check','pending_verify','pending_approval','on_hold','pending_payment')) AS in_flight
        FROM approval_notes n
@@ -94,7 +96,7 @@ export async function listPaymentNotes({ search = null, status = null } = {}) {
   return rows.map((row) => {
     const approvedNet = num(row.approved_net);
     const paid = num(row.paid);
-    const balance = round2(approvedNet - paid);
+    const balance = round2(approvedNet - paid - num(row.ld_deducted));
     let status;
     if (row.status === 'closed') status = { key: 'closed', label: row.short_closed ? 'Short-closed' : 'Closed' };
     else if (row.status === 'pending_closure') status = { key: 'pending_closure', label: 'Closure sign-off' };
@@ -105,6 +107,7 @@ export async function listPaymentNotes({ search = null, status = null } = {}) {
       ...row,
       approved_net: approvedNet,
       paid,
+      ld_deducted: num(row.ld_deducted),
       in_flight: num(row.in_flight),
       balance: Math.abs(balance) <= TOLERANCE ? 0 : balance,
       payment_status: status,
@@ -159,6 +162,11 @@ export async function loadPayNote(id) {
     others_ledger: othersLedger,
     suggested_assignments: suggestedAssignments(note.steps),
   };
+  assembled.ld_due_date = isoDate(assembled.ld_due_date);
+  assembled.ld_delivery_date = isoDate(assembled.ld_delivery_date);
+  assembled.ld_required = ldApplies(assembled, note);
+  const context = await pricingContext(assembled, note, siblings, lines);
+  assembled.pricing = { context, totals: priceLines(lines, context).totals };
   assembled.variance_reasons = varianceReasons(assembled, lines, {
     approvedItems: note.items,
     exceedsApproved: summary.ledger.exceeds_approved && assembled.kind !== 'gst_release' && !assembled.is_advance,
@@ -195,6 +203,13 @@ export function noteSummary(note) {
     mode_of_payment: note.mode_of_payment,
     tds: note.deductions?.tds || null,
     tcs: note.deductions?.tcs || null,
+    delivery_terms: note.delivery_terms,
+    ld_applicable: Boolean(note.ld_applicable),
+    ld_percentage: note.ld_percentage,
+    ld_basis: note.ld_basis || 'per_week',
+    ld_max_percentage: note.ld_max_percentage,
+    ld_days_after_activation: note.ld_days_after_activation,
+    ld_terms: ldTermsText(note),
   };
 }
 
@@ -224,6 +239,18 @@ export function assessPayNoteReadiness(payNote) {
     blocking.push('The actual purchase differs from the approval. Write the variance explanation.');
   }
   if (num(payNote.amount_payable) <= 0) blocking.push('The amount to be paid with this note must be more than zero.');
+
+  if (payNote.ld_required) {
+    const ld = payNote.pricing?.totals?.ld;
+    if (!payNote.ld_due_date || !payNote.ld_delivery_date) {
+      blocking.push('LD applies to this final payment. Enter the agreed due date and the actual delivery date.');
+    } else if (ld && (ld.amount > 0 || ld.overridden) && !payNote.ld_confirmed_at) {
+      blocking.push(`Review the LD of ₹${ld.amount.toFixed(2)} and apply it.`);
+    }
+    if (ld?.overridden && !String(payNote.ld_remark || '').trim()) {
+      blocking.push(`The LD differs from the calculated ₹${ld.auto.toFixed(2)}. Explain why.`);
+    }
+  }
 
   const others = payNote.others_ledger;
   if (others) {
@@ -275,7 +302,7 @@ export function draftLines(note, { kind, milestone = null, isAdvance = false, le
 
   if (kind === 'gst_release') {
     const amount = ledger?.gst_hold_outstanding || 0;
-    return [{ description: 'Release of GST held on earlier Pay Notes', quantity: 1, unit: 'Lot', rate: amount, bill_amount: amount }];
+    return [{ description: 'Release of GST held on earlier Pay Notes', quantity: 1, unit: 'Lot', rate: amount }];
   }
 
   if (isAdvance && milestone) {
@@ -286,28 +313,37 @@ export function draftLines(note, { kind, milestone = null, isAdvance = false, le
       quantity: 1,
       unit: 'Lot',
       rate: gross,
-      bill_amount: gross,
       gst_rate: 0,
       // The note's own TDS rate, on this milestone's share of the taxable
       // value, so the line reproduces the schedule to the paisa.
       tds_section: tds > 0 ? note.deductions?.tds?.section || null : null,
       tds_rate: tds > 0 ? tdsRate : 0,
-      tds_base: tds > 0 && tdsRate > 0 ? round2((tds * 100) / tdsRate) : null,
+      tds_base_override: tds > 0 && tdsRate > 0 ? round2((tds * 100) / tdsRate) : null,
     }];
   }
 
-  return (note.items || []).map((item) => ({
-    source_note_item_id: item.id,
-    description: item.description,
-    quantity: num(item.quantity, 1),
-    unit: item.unit,
-    rate: num(item.rate),
-    // The approved taxable value of the line, as the approval note priced it.
-    bill_amount: round2(lineAmount(item) - num(item.discount_amount)),
-    gst_rate: effectiveGstRate(item),
-    tds_section: note.deductions?.tds?.applicable ? note.deductions.tds.section : null,
-    tds_rate: tdsRate,
-  }));
+  return (note.items || []).map((item) => {
+    const quantity = num(item.quantity, 1);
+    const rate = num(item.rate);
+    const amount = lineAmount(item);
+    const taxable = round2(amount - num(item.discount_amount));
+    // The bill follows quantity × rate less the approved discount, so a
+    // change in quantity reprices it. A line the approval priced as a lump
+    // sum (not quantity × rate) keeps that sum, shown as typed.
+    const lumpSum = Math.abs(amount - round2(quantity * rate)) > 0.01;
+    return {
+      source_note_item_id: item.id,
+      description: item.description,
+      quantity,
+      unit: item.unit,
+      rate,
+      discount_pct: !lumpSum && amount > 0 ? (num(item.discount_amount) / amount) * 100 : 0,
+      bill_override: lumpSum ? taxable : null,
+      gst_rate: effectiveGstRate(item),
+      tds_section: note.deductions?.tds?.applicable ? note.deductions.tds.section : null,
+      tds_rate: tdsRate,
+    };
+  });
 }
 
 /** True when a milestone reads as an advance paid before the invoice. */
@@ -315,7 +351,104 @@ export function looksLikeAdvance(milestone) {
   return /advance|mobili[sz]ation|against (po|order)|on (po|order)/i.test(`${milestone?.milestone || ''} ${milestone?.trigger_event || ''}`);
 }
 
+/** True when this milestone is the last in the approved schedule. */
+export function isLastMilestone(note, milestone) {
+  const rows = note.schedule?.rows || [];
+  return Boolean(milestone && rows.length && Number(rows.at(-1).id) === Number(milestone.id));
+}
+
+const isoDate = (value) => {
+  if (!value) return null;
+  if (value instanceof Date) {
+    return new Date(value.getTime() - value.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  }
+  return String(value).slice(0, 10);
+};
+
+/** The Indian financial year (April to March) a date falls in. */
+function financialYearBounds(date) {
+  const iso = isoDate(date) || isoDate(new Date());
+  const [year, month] = iso.split('-').map(Number);
+  const start = month >= 4 ? year : year - 1;
+  return [`${start}-04-01`, `${start + 1}-03-31`];
+}
+
+/**
+ * Purchases from this note's vendor already on Pay Notes this financial
+ * year (invoice Pay Notes, any approval note), for the 194Q threshold. The
+ * seller is matched on PAN, or on name when no PAN is known.
+ */
+export async function purchasesThisYear(header, note) {
+  const vendor = note.selected_quotation || {};
+  const pan = (vendor.vendor_pan || (vendor.vendor_gstin ? panFromGstin(vendor.vendor_gstin) : '') || '').toUpperCase() || null;
+  if (!pan && !vendor.vendor_name) return 0;
+  const [from, to] = financialYearBounds(header.pay_note_date);
+  const row = await one(
+    `SELECT COALESCE(SUM(p.bill_total), 0) AS total
+       FROM pay_notes p
+       JOIN approval_notes n ON n.id = p.note_id
+       JOIN quotations q ON q.id = n.selected_quotation_id
+      WHERE p.id <> $1 AND p.status NOT IN ('cancelled','rejected')
+        AND p.kind <> 'gst_release' AND NOT p.is_advance
+        AND p.pay_note_date BETWEEN $2 AND $3
+        AND (($4::text IS NOT NULL AND UPPER(COALESCE(NULLIF(q.vendor_pan, ''), SUBSTRING(q.vendor_gstin FROM 3 FOR 10))) = $4)
+          OR ($4::text IS NULL AND LOWER(q.vendor_name) = LOWER($5)))`,
+    [Number(header.id) || 0, from, to, pan, vendor.vendor_name || ''],
+  );
+  return num(row?.total);
+}
+
+/** True when the Pay Note carries the approval note's LD. */
+export const ldApplies = (header, note) => Boolean(note.ld_applicable && header.is_final && header.kind !== 'gst_release');
+
+/**
+ * What computePayNote needs beyond the lines: the advances to adjust, the
+ * seller's purchases so far (194Q) and the LD terms and dates.
+ */
+export async function pricingContext(header, note, siblings, lines = []) {
+  const others = siblings.filter((s) => Number(s.id) !== Number(header.id) && !['cancelled', 'rejected'].includes(s.status));
+  const othersLedger = paymentLedger(others, approvedFigures(note));
+  const invoice = header.kind !== 'gst_release' && !header.is_advance;
+  const approvedBill = num(note.totals?.basic);
+  const sum = (list, key) => round2(list.reduce((total, p) => total + num(p[key]), 0));
+
+  const context = {
+    advance: {
+      applies: invoice,
+      override: header.advance_override ?? null,
+      unadjusted: othersLedger.advances_unadjusted,
+      raised: sum(others.filter((p) => p.is_advance), 'amount_payable'),
+      approvedBill,
+      final: Boolean(header.is_final),
+    },
+    tds194q: null,
+    ld: null,
+  };
+  if (lines.some((line) => is194Q(line.tds_section))) {
+    context.tds194q = { prior: await purchasesThisYear(header, note) };
+  }
+  // Sent whenever the note has LD, so the screen can preview it the moment
+  // the Pay Note is marked final; it is charged only on the final payment.
+  if (note.ld_applicable && header.kind !== 'gst_release') {
+    context.ld = {
+      applies: Boolean(header.is_final),
+      confirmed: Boolean(header.ld_confirmed_at),
+      percentage: num(note.ld_percentage),
+      basis: note.ld_basis || 'per_week',
+      maxPercentage: note.ld_max_percentage ?? null,
+      dueDate: isoDate(header.ld_due_date),
+      deliveryDate: isoDate(header.ld_delivery_date),
+      otherBill: sum(others.filter((p) => p.kind !== 'gst_release' && !p.is_advance), 'bill_total'),
+      approvedBill,
+      invoice,
+      baseOverride: header.ld_base_override ?? null,
+      amountOverride: header.ld_amount_override ?? null,
+    };
+  }
+  return context;
+}
+
 /** Recomputes a Pay Note's lines and totals the way they will be saved. */
-export function priceLines(lines, advanceAdjusted) {
-  return computePayNote(lines, { advanceAdjusted });
+export function priceLines(lines, context = {}) {
+  return computePayNote(lines, context);
 }

@@ -18,7 +18,7 @@ import {
 } from '../workflow-engine.js';
 import {
   loadPayNote, paymentSummary, listPaymentNotes, payNotesForNote, approvedFigures,
-  draftLines, looksLikeAdvance, priceLines, noteSummary, OPEN_PAY_NOTE,
+  draftLines, looksLikeAdvance, priceLines, noteSummary, pricingContext, isLastMilestone, OPEN_PAY_NOTE,
 } from '../paynotes-repo.js';
 import { paymentLedger, TOLERANCE } from '../paynote-calc.js';
 import { auditChange } from '../audit-changes.js';
@@ -100,34 +100,69 @@ const dateOrNull = (value) => {
   return clean;
 };
 
-/** Saves lines and the totals worked out from them, inside a transaction. */
-async function saveLines(payNoteId, lines, advanceAdjusted) {
-  const { lines: priced, totals } = priceLines(lines, advanceAdjusted);
+/**
+ * Prices the lines with everything the Pay Note knows (advances, 194Q, LD)
+ * and saves them with their totals. Call inside a transaction, after any
+ * change to the Pay Note's own fields.
+ */
+async function saveLines(payNoteId, lines) {
+  const header = await one('SELECT * FROM pay_notes WHERE id = $1', [payNoteId]);
+  const note = await loadNote(header.note_id, { includeFiles: false });
+  const context = await pricingContext(header, note, await payNotesForNote(header.note_id), lines);
+  const { lines: priced, totals } = priceLines(lines, context);
+  // Lines keep their ids across a reprice, so anyone holding a line (Accounts
+  // setting GST on hold, say) still finds it. Only this Pay Note's own ids count.
+  const own = new Set((await many('SELECT id FROM pay_note_items WHERE pay_note_id = $1', [payNoteId])).map((r) => Number(r.id)));
   await query('DELETE FROM pay_note_items WHERE pay_note_id = $1', [payNoteId]);
   for (const [index, line] of priced.entries()) {
     await query(
       `INSERT INTO pay_note_items
-         (pay_note_id, line_no, source_note_item_id, description, invoice_no, invoice_date,
-          quantity, unit, rate, bill_amount, gst_rate, gst_amount, tds_section, tds_base, tds_rate, tds_amount,
-          freight_amount, freight_gst_rate, freight_gst, freight_tds_rate, freight_tds,
+         (id, pay_note_id, line_no, source_note_item_id, description, invoice_no, invoice_date,
+          quantity, unit, rate, discount_pct, bill_override, bill_amount, gst_rate, gst_amount,
+          tds_section, tds_base_override, tds_base, tds_rate, tds_amount,
+          freight_amount, freight_gst_rate_override, freight_gst_rate, freight_gst,
+          freight_tds_rate_override, freight_tds_rate, freight_tds,
           gst_on_hold, gross_amount, net_payable, remarks)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`,
+       VALUES (COALESCE($31::int, nextval(pg_get_serial_sequence('pay_note_items', 'id'))),
+               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
       [payNoteId, index + 1, line.source_note_item_id || null, line.description, line.invoice_no || null,
-        line.invoice_date || null, line.quantity, line.unit || null, line.rate, line.bill_amount,
-        line.gst_rate, line.gst_amount, line.tds_section || null, line.tds_base, line.tds_rate, line.tds_amount,
-        line.freight_amount, line.freight_gst_rate, line.freight_gst, line.freight_tds_rate, line.freight_tds,
-        line.gst_on_hold, line.gross_amount, line.net_payable, line.remarks || null],
+        line.invoice_date || null, line.quantity, line.unit || null, line.rate, line.discount_pct, line.bill_override,
+        line.bill_amount, line.gst_rate, line.gst_amount,
+        line.tds_section || null, line.tds_base_override, line.tds_base, line.tds_rate, line.tds_amount,
+        line.freight_amount, line.freight_gst_rate_override, line.freight_gst_rate, line.freight_gst,
+        line.freight_tds_rate_override, line.freight_tds_rate, line.freight_tds,
+        line.gst_on_hold, line.gross_amount, line.net_payable, line.remarks || null,
+        own.delete(Number(line.id)) ? Number(line.id) : null], // each id once
     );
   }
+  const ld = totals.ld;
   await query(
     `UPDATE pay_notes
         SET bill_total = $2, gst_total = $3, freight_total = $4, tds_total = $5, gst_on_hold_total = $6,
-            gross_total = $7, advance_adjusted = $8, amount_payable = $9, updated_at = now()
+            gross_total = $7, advance_adjusted = $8, amount_payable = $9,
+            ld_days_late = $10, ld_rate = $11, ld_base = $12, ld_assessed = $13, ld_amount = $14, updated_at = now()
       WHERE id = $1`,
     [payNoteId, totals.bill_total, totals.gst_total, totals.freight_total, totals.tds_total,
-      totals.gst_on_hold_total, totals.gross_total, totals.advance_adjusted, totals.amount_payable],
+      totals.gst_on_hold_total, totals.gross_total, totals.advance_adjusted, totals.amount_payable,
+      ld?.days_late ?? null, ld ? ld.rate : null, ld ? ld.base : null, ld ? ld.amount : 0, totals.ld_amount],
   );
   return totals;
+}
+
+/**
+ * Other Pay Notes still being prepared on the same approval note take their
+ * automatic figures (advance, LD base) from this one, so reprice them too.
+ */
+async function repriceOpenSiblings(noteId, exceptId = 0) {
+  const open = await many(
+    `SELECT id, amount_payable FROM pay_notes WHERE note_id = $1 AND id <> $2 AND status = ANY($3::text[])`,
+    [noteId, exceptId, EDITABLE],
+  );
+  for (const sibling of open) {
+    const items = await many('SELECT * FROM pay_note_items WHERE pay_note_id = $1 ORDER BY line_no, id', [sibling.id]);
+    const totals = await saveLines(sibling.id, items);
+    if (Math.abs(totals.amount_payable - num(sibling.amount_payable)) > 0.005) await clearAccountsVerification(sibling.id);
+  }
 }
 
 /** Re-flags whether purchases on this approval note now exceed the approval. */
@@ -150,7 +185,16 @@ async function clearAccountsVerification(payNoteId) {
   );
 }
 
+/** A typed figure, or null to let it be worked out. */
+const overrideOf = (value) => {
+  if (value === '' || value === null || value === undefined) return null;
+  const n = Number(String(value).replace(/,/g, ''));
+  if (!Number.isFinite(n) || n < 0) throw httpError(400, 'Figures must be zero or more.');
+  return n;
+};
+
 const LINE_FIELDS = (line) => ({
+  id: line.id ? Number(line.id) : null,
   source_note_item_id: line.source_note_item_id ? Number(line.source_note_item_id) : null,
   description: text(line.description, 1000) || '',
   invoice_no: text(line.invoice_no, 120),
@@ -158,14 +202,15 @@ const LINE_FIELDS = (line) => ({
   quantity: line.quantity,
   unit: text(line.unit, 40),
   rate: line.rate,
-  bill_amount: line.bill_amount,
+  discount_pct: line.discount_pct,
+  bill_override: overrideOf(line.bill_override),
   gst_rate: line.gst_rate,
   tds_section: text(line.tds_section, 40),
-  tds_base: line.tds_base,
+  tds_base_override: overrideOf(line.tds_base_override),
   tds_rate: line.tds_rate,
   freight_amount: line.freight_amount,
-  freight_gst_rate: line.freight_gst_rate,
-  freight_tds_rate: line.freight_tds_rate,
+  freight_gst_rate_override: overrideOf(line.freight_gst_rate_override),
+  freight_tds_rate_override: overrideOf(line.freight_tds_rate_override),
   gst_on_hold: line.gst_on_hold,
   remarks: text(line.remarks, 1000),
 });
@@ -280,7 +325,7 @@ router.post('/', wrap(async (req, res) => {
     ? (req.body?.is_advance === undefined ? looksLikeAdvance(milestone) && !summary.pay_notes.some((p) => !p.is_advance && p.kind !== 'gst_release' && !['cancelled', 'rejected'].includes(p.status)) : Boolean(req.body.is_advance))
     : false;
   const lines = draftLines(note, { kind, milestone, isAdvance, ledger: summary.ledger });
-  const advanceAdjusted = !isAdvance && kind !== 'gst_release' ? summary.ledger.advances_unadjusted : 0;
+  const isFinal = kind === 'milestone' && isLastMilestone(note, milestone);
 
   const id = await tx(async () => {
     const next = await one(
@@ -291,13 +336,14 @@ router.post('/', wrap(async (req, res) => {
     const created = await one(
       `INSERT INTO pay_notes
          (note_id, seq, pay_note_no, kind, milestone_id, milestone_snapshot, unscheduled_reason, is_advance,
-          prepared_by, prepared_by_name)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+          is_final, prepared_by, prepared_by_name)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
       [noteId, seq, `${note.note_no || `AN-${note.id}`}/PN-${seq}`, kind, milestone?.id || null,
-        milestone ? JSON.stringify(milestone) : null, unscheduledReason, isAdvance,
+        milestone ? JSON.stringify(milestone) : null, unscheduledReason, isAdvance, isFinal,
         req.user.id, req.user.full_name],
     );
-    await saveLines(created.id, lines, advanceAdjusted);
+    await saveLines(created.id, lines);
+    await repriceOpenSiblings(noteId, created.id);
     return created.id;
   });
   await refreshExcessFlag(noteId);
@@ -322,23 +368,41 @@ router.patch('/:id', wrap(async (req, res) => {
     variance_explanation: b.variance_explanation !== undefined ? text(b.variance_explanation) : payNote.variance_explanation,
     remarks: b.remarks !== undefined ? text(b.remarks) : payNote.remarks,
     is_advance: b.is_advance !== undefined && payNote.kind === 'milestone' ? Boolean(b.is_advance) : payNote.is_advance,
+    is_final: b.is_final !== undefined && payNote.kind !== 'gst_release' ? Boolean(b.is_final) : payNote.is_final,
+    advance_override: b.advance_override !== undefined ? overrideOf(b.advance_override) : payNote.advance_override,
+    ld_due_date: b.ld_due_date !== undefined ? dateOrNull(b.ld_due_date) : payNote.ld_due_date,
+    ld_delivery_date: b.ld_delivery_date !== undefined ? dateOrNull(b.ld_delivery_date) : payNote.ld_delivery_date,
+    ld_base_override: b.ld_base_override !== undefined ? overrideOf(b.ld_base_override) : payNote.ld_base_override,
+    ld_amount_override: b.ld_amount_override !== undefined ? overrideOf(b.ld_amount_override) : payNote.ld_amount_override,
+    ld_remark: b.ld_remark !== undefined ? text(b.ld_remark) : payNote.ld_remark,
   };
-  const advanceAdjusted = b.advance_adjusted !== undefined ? round2(Math.max(0, num(b.advance_adjusted))) : num(payNote.advance_adjusted);
+  // Any change to what the LD rests on needs the preparer to apply it again.
+  const ldInputs = ['is_final', 'ld_due_date', 'ld_delivery_date', 'ld_base_override', 'ld_amount_override'];
+  const same = (a, c) => {
+    if ((a ?? '') === '' || (c ?? '') === '') return (a ?? '') === (c ?? '');
+    const x = Number(a); const y = Number(c);
+    return typeof a !== 'boolean' && Number.isFinite(x) && Number.isFinite(y) ? x === y : String(a) === String(c);
+  };
+  const ldChanged = ldInputs.some((key) => !same(fields[key], payNote[key]));
 
   await tx(async () => {
     await query(
       `UPDATE pay_notes SET pay_note_date = $2, unscheduled_reason = $3, variance_explanation = $4,
-              remarks = $5, is_advance = $6, updated_at = now() WHERE id = $1`,
-      [payNote.id, fields.pay_note_date, fields.unscheduled_reason, fields.variance_explanation, fields.remarks, fields.is_advance],
+              remarks = $5, is_advance = $6, is_final = $7, advance_override = $8, ld_due_date = $9,
+              ld_delivery_date = $10, ld_base_override = $11, ld_amount_override = $12, ld_remark = $13,
+              updated_at = now() WHERE id = $1`,
+      [payNote.id, fields.pay_note_date, fields.unscheduled_reason, fields.variance_explanation, fields.remarks,
+        fields.is_advance, fields.is_final, fields.is_advance ? null : fields.advance_override, fields.ld_due_date,
+        fields.ld_delivery_date, fields.ld_base_override, fields.ld_amount_override, fields.ld_remark],
     );
-    await saveLines(payNote.id, payNote.items, fields.is_advance ? 0 : advanceAdjusted);
+    if (ldChanged) await setLdApplied(payNote.id, null);
+    await saveLines(payNote.id, payNote.items);
     await clearAccountsVerification(payNote.id);
+    await repriceOpenSiblings(payNote.note_id, payNote.id);
   });
   await refreshExcessFlag(payNote.note_id);
 
   const changes = Object.keys(fields).map((key) => auditChange(key, payNote[key], fields[key])).filter(Boolean);
-  const advanceChange = auditChange('advance_adjusted', num(payNote.advance_adjusted), advanceAdjusted);
-  if (advanceChange) changes.push(advanceChange);
   await audit(req, { noteId: payNote.note_id, action: 'pay_note_updated', entity: 'pay_note', entityId: payNote.id, detail: { changes } });
   res.json({ pay_note: await loadPayNote(payNote.id) });
 }));
@@ -353,8 +417,9 @@ router.put('/:id/items', wrap(async (req, res) => {
   if (lines.length > 200) throw httpError(400, 'A Pay Note can have at most 200 lines.');
 
   await tx(async () => {
-    await saveLines(payNote.id, lines, payNote.advance_adjusted);
+    await saveLines(payNote.id, lines);
     await clearAccountsVerification(payNote.id);
+    await repriceOpenSiblings(payNote.note_id, payNote.id);
   });
   await refreshExcessFlag(payNote.note_id);
   await audit(req, { noteId: payNote.note_id, action: 'pay_note_lines_updated', entity: 'pay_note', entityId: payNote.id, detail: { lines: lines.length } });
@@ -372,18 +437,22 @@ router.put('/:id/accounts', wrap(async (req, res) => {
     if (!change) return line;
     return {
       ...line,
+      bill_override: change.bill_override !== undefined ? overrideOf(change.bill_override) : line.bill_override,
       gst_rate: change.gst_rate ?? line.gst_rate,
       tds_section: change.tds_section !== undefined ? text(change.tds_section, 40) : line.tds_section,
-      tds_base: change.tds_base !== undefined ? change.tds_base : line.tds_base,
+      tds_base_override: change.tds_base_override !== undefined ? overrideOf(change.tds_base_override) : line.tds_base_override,
       tds_rate: change.tds_rate ?? line.tds_rate,
-      freight_gst_rate: change.freight_gst_rate ?? line.freight_gst_rate,
-      freight_tds_rate: change.freight_tds_rate ?? line.freight_tds_rate,
+      freight_gst_rate_override: change.freight_gst_rate_override !== undefined ? overrideOf(change.freight_gst_rate_override) : line.freight_gst_rate_override,
+      freight_tds_rate_override: change.freight_tds_rate_override !== undefined ? overrideOf(change.freight_tds_rate_override) : line.freight_tds_rate_override,
       gst_on_hold: change.gst_on_hold ?? line.gst_on_hold,
     };
   });
 
   await tx(async () => {
-    await saveLines(payNote.id, lines, payNote.advance_adjusted);
+    if (req.body?.advance_override !== undefined && !payNote.is_advance && payNote.kind !== 'gst_release') {
+      await query('UPDATE pay_notes SET advance_override = $2 WHERE id = $1', [payNote.id, overrideOf(req.body.advance_override)]);
+    }
+    await saveLines(payNote.id, lines);
     await query(
       `UPDATE pay_notes SET accounts_remark = $2, excess_ack_remark = $3, updated_at = now() WHERE id = $1`,
       [payNote.id,
@@ -430,6 +499,7 @@ router.delete('/:id', wrap(async (req, res) => {
   for (const name of stored) {
     try { await fs.unlink(storedPath(name)); } catch { /* already gone */ }
   }
+  await repriceOpenSiblings(payNote.note_id);
   await refreshExcessFlag(payNote.note_id);
   await audit(req, { noteId: payNote.note_id, action: 'pay_note_deleted', entity: 'pay_note', entityId: payNote.id, detail: { pay_note_no: payNote.pay_note_no } });
   res.json({ ok: true });
@@ -450,8 +520,38 @@ router.post('/:id/cancel', wrap(async (req, res) => {
       WHERE id = $1`,
     [payNote.id, reason],
   );
+  await repriceOpenSiblings(payNote.note_id);
   await refreshExcessFlag(payNote.note_id);
   await audit(req, { noteId: payNote.note_id, action: 'pay_note_cancelled', entity: 'pay_note', entityId: payNote.id, detail: { reason } });
+  res.json({ pay_note: await loadPayNote(payNote.id) });
+}));
+
+async function setLdApplied(payNoteId, user) {
+  await query(
+    `UPDATE pay_notes SET ld_confirmed_at = $2, ld_confirmed_by = $3, ld_confirmed_name = $4 WHERE id = $1`,
+    [payNoteId, user ? new Date() : null, user?.id ?? null, user?.full_name ?? null],
+  );
+}
+
+/** The preparer applies the LD (deducting it from this payment), or withdraws it. */
+router.post('/:id/ld', wrap(async (req, res) => {
+  const payNote = await requirePayNote(req.params.id);
+  assertPreparerCanEdit(payNote, req.user);
+  if (!payNote.ld_required) throw httpError(409, 'LD is worked out only on the final payment of a note whose LD applies.');
+  const apply = req.body?.apply !== false;
+  if (apply && (!payNote.ld_due_date || !payNote.ld_delivery_date)) {
+    throw httpError(422, 'Enter the agreed due date and the actual delivery date first.');
+  }
+  await tx(async () => {
+    await setLdApplied(payNote.id, apply ? req.user : null);
+    await saveLines(payNote.id, payNote.items);
+    await clearAccountsVerification(payNote.id);
+  });
+  const ld = payNote.pricing.totals.ld;
+  await audit(req, {
+    noteId: payNote.note_id, action: apply ? 'pay_note_ld_applied' : 'pay_note_ld_withdrawn', entity: 'pay_note', entityId: payNote.id,
+    detail: { amount: ld?.amount ?? 0, days_late: ld?.days_late ?? null, rate: ld?.rate ?? null, base: ld?.base ?? null },
+  });
   res.json({ pay_note: await loadPayNote(payNote.id) });
 }));
 
@@ -506,6 +606,8 @@ router.post('/:id/submit', wrap(async (req, res) => {
   if (!['approved'].includes(payNote.note.status)) {
     throw httpError(409, 'The approval note is no longer open for payment.');
   }
+  // Reprice with the latest figures from the other Pay Notes before checking.
+  await tx(() => saveLines(payNote.id, payNote.items));
   await refreshExcessFlag(payNote.note_id);
   payNote = await requirePayNote(payNote.id);
   if (!payNote.readiness.canSubmit) {

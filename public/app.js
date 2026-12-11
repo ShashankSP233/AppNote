@@ -779,6 +779,14 @@ function detailsTab(note) {
                 <input id="ld-days" name="ld_days_after_activation" type="number" min="0" step="1" value="${esc(note.ld_days_after_activation ?? '')}" placeholder="If applicable"></div>
               <div class="field"><label for="ld-percentage">LD percentage (%)</label>
                 <input id="ld-percentage" name="ld_percentage" type="number" min="0" step="0.01" value="${esc(note.ld_percentage ?? '')}" placeholder="If applicable"></div>
+              <div class="field"><label for="ld-basis">LD % is charged</label>
+                <select id="ld-basis" name="ld_basis">
+                  <option value="per_week" ${(note.ld_basis || 'per_week') === 'per_week' ? 'selected' : ''}>Per week (or part week) of delay</option>
+                  <option value="per_day" ${note.ld_basis === 'per_day' ? 'selected' : ''}>Per day of delay</option>
+                  <option value="flat" ${note.ld_basis === 'flat' ? 'selected' : ''}>Once, if late at all</option>
+                </select></div>
+              <div class="field"><label for="ld-max">Maximum LD (%)</label>
+                <input id="ld-max" name="ld_max_percentage" type="number" min="0" step="0.01" value="${esc(note.ld_max_percentage ?? '')}" placeholder="No cap"></div>
             </div>
             ${locked ? '' : '<button class="btn primary" type="submit">Save</button>'}
           </form>
