@@ -11,6 +11,9 @@
 //                   Under 194Q freight is part of the purchase value, so it
 //                   uses up the threshold after the bill and bears TDS only
 //                   on what lies above it
+//   194Q advances = an advance counts towards the threshold (and bears TDS
+//                   above it) when it is raised; the invoice that adjusts it
+//                   counts, and taxes, only the part the advance did not cover
 //   total payable = bill + GST + freight + freight GST   (before any deduction)
 //   GST on hold   = all the line's GST (and freight GST) when the line is
 //                   marked to hold GST, unless a smaller amount is typed
@@ -168,9 +171,25 @@ export function computePayNote(lines = [], context = {}) {
   const thresholdStart = context.tds194q
     ? Math.max(0, round2(TDS_194Q_THRESHOLD - num(context.tds194q.prior))) : null;
   let thresholdLeft = thresholdStart;
+  const adv = context.advance || null;
+  // The part of this invoice an earlier advance already paid for: it was
+  // counted (and taxed above the threshold) when the advance was raised.
+  let covered = 0;
+  if (thresholdStart !== null && adv?.applies) {
+    const bills = round2(lines.reduce((total, line) => total + (given(line.bill_override) ?? autoBill(line)), 0));
+    const typed = given(adv.override) ?? given(context.advanceAdjusted);
+    const unadjusted = Math.max(0, num(adv.unadjusted));
+    const share = num(adv.approvedBill) > 0 ? bills / num(adv.approvedBill) : 1;
+    const estimate = typed ?? (adv.final ? unadjusted : Math.min(unadjusted, round2(num(adv.raised) * share)));
+    covered = round2(Math.max(0, estimate) * advanceValueRatio(adv));
+  }
+  const coveredStart = covered;
   const take = (value) => {
-    const base = round2(Math.max(0, value - thresholdLeft));
-    thresholdLeft = Math.max(0, round2(thresholdLeft - value));
+    const fromAdvance = Math.min(covered, value);
+    covered = round2(covered - fromAdvance);
+    const fresh = round2(value - fromAdvance);
+    const base = round2(Math.max(0, fresh - thresholdLeft));
+    thresholdLeft = Math.max(0, round2(thresholdLeft - fresh));
     return base;
   };
   const computed = lines.map((line) => {
@@ -185,7 +204,6 @@ export function computePayNote(lines = [], context = {}) {
 
   // Advance: by default each invoice adjusts the advance in proportion to the
   // share of the order it bills; the final payment clears what is left.
-  const adv = context.advance || null;
   let advanceAuto = 0;
   let advanceOverride = given(context.advanceAdjusted);
   if (adv) {
@@ -239,11 +257,36 @@ export function computePayNote(lines = [], context = {}) {
         prior: round2(num(context.tds194q.prior)),
         threshold_left_before: thresholdStart,
         threshold_left_after: thresholdLeft,
+        covered_by_advance: round2(coveredStart - covered),
       },
+      // What this Pay Note adds to the seller's purchases for the year.
+      purchase_value: purchaseValue({
+        isAdvance: Boolean(context.isAdvance),
+        value: round2(billTotal + sum('freight_amount')),
+        advanceAdjusted: adv?.applies ? advance : 0,
+        ratio: advanceValueRatio(adv),
+      }),
       amount_payable: round2(net - advance - ldDeducted),
     },
   };
 }
+/** Rupees of purchase value per rupee of advance adjusted (advances are paid net of TDS). */
+export function advanceValueRatio(adv) {
+  const raised = num(adv?.raised);
+  const value = num(adv?.raisedValue);
+  return raised > 0 && value > 0 ? value / raised : 1;
+}
+
+/**
+ * The purchase value a Pay Note adds to the seller's yearly total (194Q): an
+ * advance adds what it pays for; an invoice adds what the advance it adjusts
+ * did not already cover. A GST release adds nothing (callers skip it).
+ */
+export function purchaseValue({ isAdvance = false, value = 0, advanceAdjusted = 0, ratio = 1 } = {}) {
+  if (isAdvance) return round2(Math.max(0, value));
+  return round2(Math.max(0, num(value) - num(advanceAdjusted) * num(ratio, 1)));
+}
+
 // Pay Notes that no longer count towards anything.
 const DEAD = new Set(['cancelled', 'rejected']);
 const live = (payNote) => !DEAD.has(payNote.status);

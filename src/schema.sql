@@ -860,6 +860,8 @@ ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_amount NUMERIC(16,2) NOT NULL 
 ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_confirmed_at TIMESTAMPTZ;
 ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_confirmed_by INTEGER REFERENCES users(id);
 ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_confirmed_name TEXT;
+-- 194Q: what each Pay Note added to the seller's purchases for the year.
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS purchase_value NUMERIC(16,2);
 
 -- GST on hold: chosen on the approval note (preparer or Accounts) and per
 -- line on each Pay Note. A held line holds all its GST unless an amount is typed.

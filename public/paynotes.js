@@ -684,7 +684,8 @@ export function mountPayNotes(ctx) {
       : after > 0
         ? `₹${money(before - after)} of it is used by this Pay Note with no TDS; ₹${money(after)} is left before TDS starts`
         : `this Pay Note crosses it: TDS applies only to the part above the ₹${money(before)} that was left`;
-    return `<div class="muted">194Q: purchases from this vendor earlier this year ₹${money(q.prior)} of the ₹${money(q.threshold)} threshold; ${state}.</div>`;
+    const advance = n(q.covered_by_advance) ? ` ₹${money(q.covered_by_advance)} of this bill was already counted (and taxed where due) with the advance.` : '';
+    return `<div class="muted">194Q: purchases from this vendor earlier this year ₹${money(q.prior)} of the ₹${money(q.threshold)} threshold; ${state}.${advance}</div>`;
   }
 
   function readLine(tr) {

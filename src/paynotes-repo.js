@@ -310,6 +310,15 @@ export function draftLines(note, { kind, milestone = null, isAdvance = false, le
   if (isAdvance && milestone) {
     const gross = num(milestone.grossAmount ?? milestone.amount);
     const tds = num(milestone.tdsAmount);
+    const section = note.deductions?.tds?.applicable ? note.deductions.tds.section : null;
+    if (is194Q(section)) {
+      // 194Q follows the seller's ₹50 lakh threshold: the Pay Note works out
+      // whether any of this advance bears TDS.
+      return [{
+        description: `${milestone.milestone}${milestone.percent ? ` (${num(milestone.percent)}%)` : ''} as per approval`,
+        quantity: 1, unit: 'Lot', rate: gross, gst_rate: 0, tds_section: section, tds_rate: tdsRate,
+      }];
+    }
     return [{
       description: `${milestone.milestone}${milestone.percent ? ` (${num(milestone.percent)}%)` : ''} as per approval`,
       quantity: 1,
@@ -378,9 +387,9 @@ function financialYearBounds(date) {
 }
 
 /**
- * Purchases (bill + freight, before GST) from this note's vendor on earlier
- * Pay Notes this financial year (invoice Pay Notes, any approval note), for
- * the 194Q threshold. "Earlier" is by Pay Note date, then by creation, so two
+ * Purchases from this note's vendor on earlier Pay Notes this financial
+ * year (advances when raised, invoices for what no advance covered; any
+ * approval note), for the 194Q threshold. "Earlier" is by Pay Note date, then by creation, so two
  * Pay Notes never both count each other. The seller is matched on PAN, or on
  * name when no PAN is known.
  */
@@ -390,12 +399,13 @@ export async function purchasesThisYear(header, note) {
   if (!pan && !vendor.vendor_name) return 0;
   const [from, to] = financialYearBounds(header.pay_note_date);
   const row = await one(
-    `SELECT COALESCE(SUM(p.bill_total + p.freight_total), 0) AS total
+    `SELECT COALESCE(SUM(COALESCE(p.purchase_value,
+              CASE WHEN p.is_advance THEN 0 ELSE p.bill_total + p.freight_total END)), 0) AS total
        FROM pay_notes p
        JOIN approval_notes n ON n.id = p.note_id
        JOIN quotations q ON q.id = n.selected_quotation_id
       WHERE p.id <> $1 AND p.status NOT IN ('cancelled','rejected')
-        AND p.kind <> 'gst_release' AND NOT p.is_advance
+        AND p.kind <> 'gst_release'
         AND p.pay_note_date BETWEEN $2 AND $3
         AND (p.pay_note_date < $6::date OR (p.pay_note_date = $6::date AND ($1 = 0 OR p.id < $1)))
         AND (($4::text IS NOT NULL AND UPPER(COALESCE(NULLIF(q.vendor_pan, ''), SUBSTRING(q.vendor_gstin FROM 3 FOR 10))) = $4)
@@ -425,9 +435,13 @@ export async function pricingContext(header, note, siblings, lines = []) {
       override: header.advance_override ?? null,
       unadjusted: othersLedger.advances_unadjusted,
       raised: sum(others.filter((p) => p.is_advance), 'amount_payable'),
+      // What those advances paid for before their TDS, so an invoice knows how
+      // much of its value they already counted towards 194Q.
+      raisedValue: round2(sum(others.filter((p) => p.is_advance), 'bill_total') + sum(others.filter((p) => p.is_advance), 'freight_total')),
       approvedBill,
       final: Boolean(header.is_final),
     },
+    isAdvance: Boolean(header.is_advance),
     tds194q: null,
     ld: null,
   };
