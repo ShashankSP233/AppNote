@@ -311,25 +311,53 @@ export function draftLines(note, { kind, milestone = null, isAdvance = false, le
     const gross = num(milestone.grossAmount ?? milestone.amount);
     const tds = num(milestone.tdsAmount);
     const section = note.deductions?.tds?.applicable ? note.deductions.tds.section : null;
-    if (is194Q(section)) {
-      // 194Q follows the seller's ₹50 lakh threshold: the Pay Note works out
-      // whether any of this advance bears TDS.
-      return [{
-        description: `${milestone.milestone}${milestone.percent ? ` (${num(milestone.percent)}%)` : ''} as per approval`,
-        quantity: 1, unit: 'Lot', rate: gross, gst_rate: 0, tds_section: section, tds_rate: tdsRate,
-      }];
+    const label = `${milestone.milestone}${milestone.percent ? ` (${num(milestone.percent)}%)` : ''} as per approval`;
+    // TDS for sections other than 194Q follows the approved schedule to the
+    // paisa; 194Q follows the seller's ₹50 lakh threshold instead.
+    const tdsFields = (bill, billTotal) => {
+      if (is194Q(section)) return { tds_section: section, tds_rate: tdsRate };
+      if (!(tds > 0)) return { tds_section: null, tds_rate: 0 };
+      return {
+        tds_section: section,
+        tds_rate: tdsRate,
+        tds_base_override: tdsRate > 0 ? round2((tds * 100) / tdsRate * (billTotal > 0 ? bill / billTotal : 1)) : null,
+      };
+    };
+
+    // A milestone on the gross value carries its share of the basic and of the
+    // GST: show them apart, one line per GST rate, so GST, any GST hold and a
+    // TDS on the value before GST all come out right.
+    const grand = num(note.totals?.grandTotal);
+    const groups = new Map();
+    for (const item of note.items || []) {
+      const rate = effectiveGstRate(item);
+      groups.set(rate, round2((groups.get(rate) || 0) + lineAmount(item) - num(item.discount_amount)));
     }
+    const basic = [...groups.values()].reduce((total, value) => total + value, 0);
+    const fixed = milestone.fixed_amount !== null && milestone.fixed_amount !== undefined && milestone.fixed_amount !== '';
+    const splits = (milestone.basis || 'grand_total') === 'grand_total' && basic > 0 && grand > 0 && groups.size;
+    if (splits) {
+      // The share of the order this milestone pays: its % when it is set as a
+      // % of the gross, else its amount over the gross.
+      const share = !fixed && milestone.percent != null && milestone.percent !== '' ? num(milestone.percent) / 100 : gross / grand;
+      const entries = [...groups.entries()];
+      const bills = entries.map(([, value]) => round2(value * share));
+      const billTotal = round2(bills.reduce((total, value) => total + value, 0));
+      return entries.map(([rate], index) => ({
+        description: entries.length > 1 ? `${label} — items at ${num(rate)}% GST` : label,
+        quantity: 1,
+        unit: 'Lot',
+        rate: bills[index],
+        gst_rate: rate,
+        hold_gst: Boolean(note.accounts?.gst_hold),
+        ...tdsFields(bills[index], billTotal),
+      }));
+    }
+
+    // A milestone on the basic, on GST alone or on a fixed balance stays one
+    // line for the amount scheduled.
     return [{
-      description: `${milestone.milestone}${milestone.percent ? ` (${num(milestone.percent)}%)` : ''} as per approval`,
-      quantity: 1,
-      unit: 'Lot',
-      rate: gross,
-      gst_rate: 0,
-      // The note's own TDS rate, on this milestone's share of the taxable
-      // value, so the line reproduces the schedule to the paisa.
-      tds_section: tds > 0 ? note.deductions?.tds?.section || null : null,
-      tds_rate: tds > 0 ? tdsRate : 0,
-      tds_base_override: tds > 0 && tdsRate > 0 ? round2((tds * 100) / tdsRate) : null,
+      description: label, quantity: 1, unit: 'Lot', rate: gross, gst_rate: 0, ...tdsFields(gross, gross),
     }];
   }
 
