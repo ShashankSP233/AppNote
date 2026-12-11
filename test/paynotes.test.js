@@ -132,6 +132,27 @@ test('an advance with TDS: the invoice adjusts it in full and deducts only the T
   assert.equal(ledger.advances_unadjusted, 0);
 });
 
+test('an advance on the gross value is drafted as its share of the basic plus GST, one line per GST rate', () => {
+  const note = {
+    totals: { basic: 1500000, grandTotal: 1730000 },
+    items: [
+      { id: 1, description: 'Pipe', quantity: 1, rate: 1000000, amount: 1000000, gst_rate: 18 },
+      { id: 2, description: 'Hire', quantity: 1, rate: 500000, amount: 500000, gst_rate: 10 },
+    ],
+    deductions: { tds: { applicable: true, rate: 1, section: '194Q' } },
+  };
+  const milestone = { id: 1, milestone: 'Advance', percent: 25, basis: 'grand_total', grossAmount: 432500, tdsAmount: 0 };
+  const lines = draftLines(note, { kind: 'milestone', milestone, isAdvance: true });
+  assert.deepEqual(lines.map((l) => [l.rate, l.gst_rate, l.tds_section]), [[250000, 18, '194Q'], [125000, 10, '194Q']]);
+  const totals = computePayNote(lines).totals;
+  assert.equal(totals.bill_total, 375000);
+  assert.equal(totals.gross_total, 432500); // the scheduled advance
+  // A milestone on the basic stays one line, as scheduled.
+  const onBasic = draftLines(note, { kind: 'milestone', milestone: { ...milestone, basis: 'basic', grossAmount: 375000 }, isAdvance: true });
+  assert.equal(onBasic.length, 1);
+  assert.equal(onBasic[0].gst_rate, 0);
+});
+
 test('drafting a 194Q advance leaves TDS to the threshold; other sections keep the schedule figure', () => {
   const milestone = { id: 1, milestone: 'Advance', percent: 30, grossAmount: 300000, tdsAmount: 300 };
   const q = draftLines({ deductions: { tds: { applicable: true, rate: 0.1, section: '194Q' } } }, { kind: 'milestone', milestone, isAdvance: true })[0];
