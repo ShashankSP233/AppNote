@@ -165,56 +165,66 @@ export function computeLd({
  * `advanceAdjusted` alone is still accepted, as a typed advance.
  */
 export function computePayNote(lines = [], context = {}) {
+  // Advance: by default each invoice adjusts the advance in proportion to the
+  // share of the order it bills; the final payment clears what is left. The
+  // advance is adjusted at its full value (what it paid for, before its TDS):
+  // the TDS deducted on it was the vendor's money too, so the invoice does not
+  // deduct TDS again on the part the advance covered.
+  const adv = context.advance || null;
+  const bills = round2(lines.reduce((total, line) => total + (given(line.bill_override) ?? autoBill(line)), 0));
+  const advanceFor = (billTotal) => {
+    if (!adv?.applies) return 0;
+    const unadjusted = Math.max(0, num(adv.unadjusted));
+    const share = num(adv.approvedBill) > 0 ? billTotal / num(adv.approvedBill) : 1;
+    return round2(Math.max(0, adv.final ? unadjusted : Math.min(unadjusted, round2(num(adv.raised) * share))));
+  };
+  const advanceOverride = adv ? given(adv.override) : given(context.advanceAdjusted);
+  const advanceEstimate = adv?.applies || advanceOverride !== null ? (advanceOverride ?? advanceFor(bills)) : 0;
+  const raised = num(adv?.raised);
+  // What the adjusted advance already settled: its share of the purchase
+  // value (194Q) and of the TDS deducted when it was paid (other sections).
+  let coveredValue = raised > 0 ? round2(advanceEstimate * num(adv?.raisedValue, raised) / raised) : 0;
+  let coveredTds = raised > 0 ? round2(advanceEstimate * num(adv?.raisedTds) / raised) : 0;
+  const coveredValueStart = coveredValue;
+  const coveredTdsStart = coveredTds;
+
   // 194Q: purchases from the seller this year are counted up to ₹50 lakh with
   // no TDS; only what lies above it bears TDS. The threshold is used up line
-  // by line, the bill first and then its freight (both before GST).
+  // by line, the bill first and then its freight (both before GST). The part
+  // an advance covered was counted, and taxed where due, with the advance.
   const thresholdStart = context.tds194q
     ? Math.max(0, round2(TDS_194Q_THRESHOLD - num(context.tds194q.prior))) : null;
   let thresholdLeft = thresholdStart;
-  const adv = context.advance || null;
-  // The part of this invoice an earlier advance already paid for: it was
-  // counted (and taxed above the threshold) when the advance was raised.
-  let covered = 0;
-  if (thresholdStart !== null && adv?.applies) {
-    const bills = round2(lines.reduce((total, line) => total + (given(line.bill_override) ?? autoBill(line)), 0));
-    const typed = given(adv.override) ?? given(context.advanceAdjusted);
-    const unadjusted = Math.max(0, num(adv.unadjusted));
-    const share = num(adv.approvedBill) > 0 ? bills / num(adv.approvedBill) : 1;
-    const estimate = typed ?? (adv.final ? unadjusted : Math.min(unadjusted, round2(num(adv.raised) * share)));
-    covered = round2(Math.max(0, estimate) * advanceValueRatio(adv));
-  }
-  const coveredStart = covered;
   const take = (value) => {
-    const fromAdvance = Math.min(covered, value);
-    covered = round2(covered - fromAdvance);
+    const fromAdvance = Math.min(coveredValue, value);
+    coveredValue = round2(coveredValue - fromAdvance);
     const fresh = round2(value - fromAdvance);
     const base = round2(Math.max(0, fresh - thresholdLeft));
     thresholdLeft = Math.max(0, round2(thresholdLeft - fresh));
     return base;
   };
+  // Other sections: the bill the advance's TDS was already deducted on.
+  const lessTaxed = (line, bill) => {
+    const rate = num(line.tds_rate, 0);
+    if (!(rate > 0) || !(coveredTds > 0)) return null;
+    const already = Math.min(bill, round2(coveredTds * 100 / rate));
+    coveredTds = round2(Math.max(0, coveredTds - already * rate / 100));
+    return round2(bill - already);
+  };
   const computed = lines.map((line) => {
-    if (thresholdLeft === null || !is194Q(line.tds_section)) return computeLine(line);
-    const autoTdsBase = take(given(line.bill_override) ?? autoBill(line));
-    const autoFreightTdsBase = take(round2(num(line.freight_amount, 0)));
-    return computeLine(line, { autoTdsBase, autoFreightTdsBase });
+    const bill = given(line.bill_override) ?? autoBill(line);
+    if (thresholdLeft !== null && is194Q(line.tds_section)) {
+      const autoTdsBase = take(bill);
+      const autoFreightTdsBase = take(round2(num(line.freight_amount, 0)));
+      return computeLine(line, { autoTdsBase, autoFreightTdsBase });
+    }
+    return computeLine(line, { autoTdsBase: lessTaxed(line, bill) });
   });
   const sum = (key) => round2(computed.reduce((total, line) => total + num(line[key]), 0));
   const net = sum('net_payable');
   const billTotal = sum('bill_amount');
 
-  // Advance: by default each invoice adjusts the advance in proportion to the
-  // share of the order it bills; the final payment clears what is left.
-  let advanceAuto = 0;
-  let advanceOverride = given(context.advanceAdjusted);
-  if (adv) {
-    advanceOverride = given(adv.override);
-    if (adv.applies) {
-      const unadjusted = Math.max(0, num(adv.unadjusted));
-      const share = num(adv.approvedBill) > 0 ? billTotal / num(adv.approvedBill) : 1;
-      advanceAuto = adv.final ? unadjusted : Math.min(unadjusted, round2(num(adv.raised) * share));
-      advanceAuto = round2(Math.max(0, Math.min(advanceAuto, net)));
-    }
-  }
+  const advanceAuto = round2(Math.min(advanceFor(billTotal), Math.max(0, net)));
   const advance = round2(Math.max(0, advanceOverride ?? advanceAuto));
 
   // LD: on the final payment, once the preparer has applied it.
@@ -249,6 +259,7 @@ export function computePayNote(lines = [], context = {}) {
       advance_auto: advanceAuto,
       advance_override: advanceOverride,
       advance_adjusted: advance,
+      advance_tds_credit: round2(coveredTdsStart - coveredTds), // TDS not deducted again: it was deducted on the advance
       ld,
       ld_amount: ldDeducted,
       // 194Q: purchases counted before this Pay Note and the threshold left.
@@ -257,7 +268,7 @@ export function computePayNote(lines = [], context = {}) {
         prior: round2(num(context.tds194q.prior)),
         threshold_left_before: thresholdStart,
         threshold_left_after: thresholdLeft,
-        covered_by_advance: round2(coveredStart - covered),
+        covered_by_advance: round2(coveredValueStart - coveredValue),
       },
       // What this Pay Note adds to the seller's purchases for the year.
       purchase_value: purchaseValue({
@@ -306,7 +317,9 @@ export function paymentLedger(payNotes = [], { approvedGross = 0, approvedNet = 
   const purchasedGross = sum(purchases, (p) => p.gross_total);
 
   const advancesPaid = sum(counted.filter((p) => p.is_advance), (p) => p.paid_amount);
-  const advancesRaised = sum(counted.filter((p) => p.is_advance), (p) => p.amount_payable);
+  // Advances are adjusted at their full value (before their TDS).
+  const advancesRaised = sum(counted.filter((p) => p.is_advance), (p) => p.gross_total);
+  const advanceTds = sum(counted.filter((p) => p.is_advance), (p) => p.tds_total);
   const advancesAdjusted = sum(counted, (p) => p.advance_adjusted);
 
   const gstHeld = sum(counted.filter((p) => p.kind !== 'gst_release'), (p) => p.gst_on_hold_total);
@@ -320,7 +333,8 @@ export function paymentLedger(payNotes = [], { approvedGross = 0, approvedNet = 
   // What is still to come, judged against the larger of what was approved and
   // what was actually invoiced, so an approved overrun is not hidden.
   // Held GST is still owed, so it stays in the purchased value.
-  const purchasedPayable = sum(purchases, (p) => num(p.gross_total) - num(p.tds_total));
+  // TDS deducted on advances is part of the TDS on those purchases.
+  const purchasedPayable = round2(sum(purchases, (p) => num(p.gross_total) - num(p.tds_total)) - advanceTds);
   const value = Math.max(num(approvedNet), purchasedPayable, 0);
   // LD deducted from the vendor settles that much of the value without payment.
   const ldDeducted = sum(counted, (p) => p.ld_amount);

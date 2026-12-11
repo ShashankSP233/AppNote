@@ -434,10 +434,11 @@ export async function pricingContext(header, note, siblings, lines = []) {
       applies: invoice,
       override: header.advance_override ?? null,
       unadjusted: othersLedger.advances_unadjusted,
-      raised: sum(others.filter((p) => p.is_advance), 'amount_payable'),
-      // What those advances paid for before their TDS, so an invoice knows how
-      // much of its value they already counted towards 194Q.
+      // Advances at their full value (before their TDS), what of the purchase
+      // value they paid for (194Q) and the TDS already deducted on them.
+      raised: sum(others.filter((p) => p.is_advance), 'gross_total'),
       raisedValue: round2(sum(others.filter((p) => p.is_advance), 'bill_total') + sum(others.filter((p) => p.is_advance), 'freight_total')),
+      raisedTds: sum(others.filter((p) => p.is_advance), 'tds_total'),
       approvedBill,
       final: Boolean(header.is_final),
     },

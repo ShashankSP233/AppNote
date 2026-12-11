@@ -669,6 +669,7 @@ export function mountPayNotes(ctx) {
     return `Bill ₹${money(x.bill_total)} · GST ₹${money(x.gst_total)} · <b>Total payable ₹${money(x.gross_total)}</b> · TDS −₹${money(x.tds_total)}`
       + `${n(x.gst_on_hold_total) ? ` · GST on hold −₹${money(x.gst_on_hold_total)}` : ''}`
       + `${n(x.advance_adjusted) ? ` · Advance adjusted −₹${money(x.advance_adjusted)}` : ''}`
+      + `${n((t || pn.pricing?.totals)?.advance_tds_credit) ? ` <span class="muted">(TDS of ₹${money((t || pn.pricing?.totals).advance_tds_credit)} was already deducted on the advance, so it is not deducted again)</span>` : ''}`
       + `${n(x.ld_amount) ? ` · LD −₹${money(x.ld_amount)}` : ''}${pendingLd}`
       + ` · <b>Net to pay with this note ₹${money(x.amount_payable)}</b>${unsaved ? ' <span class="muted">(unsaved)</span>' : ''}`
       + tds194qText((t || pn.pricing?.totals)?.tds_194q);

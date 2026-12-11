@@ -87,13 +87,16 @@ test('194Q with an advance: counted once, when raised; the invoice taxes only wh
     [{ description: 'Steel', quantity: 1, rate: 5000000, gst_rate: 18, tds_section: '194Q', tds_rate: 0.1 }],
     {
       tds194q: { prior: 7000000 },
-      advance: { applies: true, unadjusted: 2998000, raised: 2998000, raisedValue: 3000000, approvedBill: 5000000, final: true },
+      // The advance is adjusted at its full ₹30 lakh; ₹2,000 of it went to TDS.
+      advance: { applies: true, unadjusted: 3000000, raised: 3000000, raisedValue: 3000000, raisedTds: 2000, approvedBill: 5000000, final: true },
     },
   ).totals;
   assert.equal(invoice.tds_194q.covered_by_advance, 3000000);
   assert.equal(invoice.tds_total, 2000); // only the ₹20 lakh the advance did not pay for
   assert.equal(invoice.purchase_value, 2000000);
-  assert.equal(invoice.advance_adjusted, 2998000);
+  assert.equal(invoice.advance_adjusted, 3000000);
+  // Cash: ₹29,98,000 with the advance + ₹28,98,000 now = ₹59 lakh less the ₹4,000 TDS in all.
+  assert.equal(invoice.amount_payable, 2898000);
 
   // Same order, all under the threshold: no TDS anywhere.
   const small = computePayNote(
@@ -102,6 +105,31 @@ test('194Q with an advance: counted once, when raised; the invoice taxes only wh
   ).totals;
   assert.equal(small.tds_total, 0);
   assert.equal(small.purchase_value, 200000);
+});
+
+test('an advance with TDS: the invoice adjusts it in full and deducts only the TDS still due', () => {
+  // 194C at 1% on the basic. Order ₹10 lakh + 18% GST; 25% advance of the gross,
+  // TDS on its share of the basic (₹2,500), as the approved schedule puts it.
+  const advance = computePayNote([{ description: 'Advance', quantity: 1, rate: 295000, gst_rate: 0, tds_section: '194C', tds_rate: 1, tds_base_override: 250000 }]).totals;
+  assert.equal(advance.tds_total, 2500);
+  assert.equal(advance.amount_payable, 292500);
+  const invoice = computePayNote(
+    [{ description: 'Work', quantity: 1, rate: 1000000, gst_rate: 18, tds_section: '194C', tds_rate: 1 }],
+    { advance: { applies: true, unadjusted: 295000, raised: 295000, raisedValue: 295000, raisedTds: 2500, approvedBill: 1000000, final: true } },
+  ).totals;
+  assert.equal(invoice.advance_tds_credit, 2500);
+  assert.equal(invoice.tds_total, 7500); // ₹10,000 due in all, ₹2,500 already deducted
+  assert.equal(invoice.advance_adjusted, 295000);
+  assert.equal(invoice.amount_payable, 877500);
+  // Together: ₹11,80,000 less ₹10,000 TDS, and the ledger balances to nil.
+  assert.equal(advance.amount_payable + invoice.amount_payable, 1170000);
+  const paid = (t, extra) => ({ status: 'paid', ...t, paid_amount: t.amount_payable, ...extra });
+  const ledger = paymentLedger([
+    paid(advance, { kind: 'milestone', is_advance: true }),
+    paid(invoice, { kind: 'milestone', is_advance: false }),
+  ], { approvedGross: 1180000, approvedNet: 1170000 });
+  assert.equal(ledger.balance, 0);
+  assert.equal(ledger.advances_unadjusted, 0);
 });
 
 test('drafting a 194Q advance leaves TDS to the threshold; other sections keep the schedule figure', () => {
