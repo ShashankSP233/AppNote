@@ -162,6 +162,45 @@ function showError(error) {
   toast(message, 'bad');
 }
 
+async function downloadFile(button, path, fallbackName) {
+  const originalText = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Preparing…';
+  try {
+    const response = await fetch(path, { credentials: 'same-origin' });
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (!response.ok || contentType.includes('application/json') || contentType.includes('text/html')) {
+      let message = `Download failed (${response.status}).`;
+      try {
+        const body = await response.json();
+        message = body.error || body.message || message;
+      } catch { /* The server may return a plain-text error. */ }
+      throw new Error(message);
+    }
+
+    const disposition = response.headers.get('content-disposition') || '';
+    const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+    const quotedName = disposition.match(/filename="?([^";]+)"?/i)?.[1];
+    let filename = encodedName || quotedName || fallbackName;
+    if (encodedName) {
+      try { filename = decodeURIComponent(encodedName); } catch { filename = fallbackName; }
+    }
+    const url = URL.createObjectURL(await response.blob());
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    showError(error);
+  } finally {
+    button.disabled = false;
+    button.textContent = originalText;
+  }
+}
+
 function openModal(title, html) {
   el('modal-title').textContent = title;
   el('modal-body').innerHTML = html;
@@ -552,8 +591,8 @@ async function renderNote(id, tab) {
       <h1 style="margin:0">${esc(note.note_no || `Note #${note.id}`)}</h1>
       ${statusBadge(note.status, note.edit_request_pending)}
       <div class="spacer"></div>
-      <a class="btn" href="/api/notes/${note.id}/document" download>Download .docx</a>
-      <a class="btn" href="/api/notes/${note.id}/package" download>Download package (.zip)</a>
+      <button class="btn" id="download-pdf">Download PDF</button>
+      <button class="btn" id="download-package">Download package (.zip)</button>
     </div>
 
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:-8px 0 14px">
@@ -574,6 +613,8 @@ async function renderNote(id, tab) {
   view().querySelectorAll('[data-tab]').forEach((button) => {
     button.addEventListener('click', () => go(`#notes/${note.id}/${button.dataset.tab}`));
   });
+  el('download-pdf').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/notes/${note.id}/document`, `Approval-Note-${note.id}.pdf`));
+  el('download-package').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/notes/${note.id}/package`, `Approval-Note-${note.id}.zip`));
 
   renderTab();
 }
@@ -770,7 +811,7 @@ function annexureCard(note) {
         ${plan.map((title, index) => `<li style="padding:3px 0">
           <b>${letters[index]}</b> &nbsp;${esc(title)}</li>`).join('')}
       </ol>
-      <p class="muted" style="margin-top:9px">PDF attachments cannot sit inside a Word file, so the ZIP package carries the originals alongside the document.</p>
+      <p class="muted" style="margin-top:9px">The approval note is downloaded as a PDF. Original quotations and other attachments are included in the ZIP package.</p>
     </div>
   </div>`;
 }
@@ -1764,6 +1805,7 @@ function accountsTab(note) {
   const isPreparer = state.user.role === 'preparer' && editable(note);
   const canEdit = isAccounts || isPreparer;
   const accounts = note.accounts || {};
+  const accountsVerified = Boolean(accounts.workflow_reviewed_at && accounts.workflow_reviewer_name?.trim());
   const catalogue = state.taxCatalogue;
   const deductions = note.deductions;
   const unverified = note.items.filter((i) => !i.tax_verified).length;
@@ -1775,7 +1817,7 @@ function accountsTab(note) {
   return `
   ${isPreparer ? '<div class="notice info">Prepare the GST, TDS/TCS, vendor-check and tax-rate details here. Accounts will cross-check them and can correct anything before approving.</div>' : ''}
   ${!canEdit ? '<div class="notice info">This tab is read-only for your role.</div>' : ''}
-  ${isAccounts && !accounts.workflow_reviewed_at ? '<div class="notice warn">Accounts must save this review during the current approval round before the Accounts stage can approve it.</div>' : ''}
+  ${isAccounts && !accountsVerified ? '<div class="notice warn">Save the Accounts checks, then click “Accounts verified”. You will be asked for the name to show on the Accounts signature.</div>' : ''}
 
   <div class="card">
     <header><h2>Item-wise tax verification</h2>
@@ -1890,6 +1932,11 @@ function accountsTab(note) {
     </div>
   </div>
 
+  ${isAccounts && !['approved', 'closed'].includes(note.status) ? `<div class="card"><div class="card-body" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+    <button class="btn primary" id="accounts-verified">${accountsVerified ? 'Update verifying person' : 'Accounts verified'}</button>
+    <span class="muted">${accountsVerified ? `Confirmed by ${esc(accounts.workflow_reviewer_name)}. Any saved Accounts change clears this confirmation.` : 'This confirms the Accounts review and supplies the signer name.'}</span>
+  </div></div>` : ''}
+
   ${deductions.warnings.length ? `<div class="notice amber">
     <strong>Worth checking</strong>
     <ul>${deductions.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
@@ -1904,6 +1951,32 @@ WIRE.accounts = (note) => {
     verified_gst_rate: tr.querySelector('[name=verified_gst_rate]').value,
     tax_remark: tr.querySelector('[name=tax_remark]').value,
   }));
+
+  el('accounts-verified')?.addEventListener('click', () => {
+    openModal('Confirm Accounts verification', `
+      <p class="muted">Enter the name of the person who completed this Accounts check. This name will appear on the Accounts signature in the approval note.</p>
+      <form id="accounts-confirm-form">
+        <div class="field"><span>Name of person checking</span>
+          <input name="reviewer_name" required maxlength="120" autocomplete="name" value="${esc(note.accounts?.workflow_reviewer_name || '')}"></div>
+        <button class="btn primary wide" type="submit">Confirm Accounts verification</button>
+      </form>`);
+
+    el('accounts-confirm-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const submit = event.target.querySelector('[type=submit]');
+      submit.disabled = true;
+      try {
+        const form = Object.fromEntries(new FormData(event.target));
+        await api.post(`/notes/${note.id}/accounts/confirm`, form);
+        closeModal();
+        toast('Accounts verification recorded.', 'good');
+        await reload();
+      } catch (error) {
+        submit.disabled = false;
+        showError(error);
+      }
+    });
+  });
 
   el('save-tax')?.addEventListener('click', async () => {
     try {
@@ -2067,10 +2140,19 @@ WIRE.schedule = (note) => {
     });
     const grossTotal = gross.reduce((sum, amount) => sum + amount, 0);
     let scheduled = 0;
+    let allocatedGross = 0;
+    let allocatedTds = 0;
+    let allocatedTcs = 0;
     rows.forEach((tr, index) => {
-      const share = Number(note.totals.grandTotal || 0) ? gross[index] / Number(note.totals.grandTotal) : 0;
-      const tds = Math.round(Number(note.deductions.tds.amount || 0) * share * 100) / 100;
-      const tcs = Math.round(Number(note.deductions.tcs.amount || 0) * share * 100) / 100;
+      allocatedGross = Math.round((allocatedGross + gross[index]) * 100) / 100;
+      const cumulativeShare = Number(note.totals.grandTotal || 0)
+        ? allocatedGross / Number(note.totals.grandTotal) : 0;
+      const cumulativeTds = Math.round(Number(note.deductions.tds.amount || 0) * cumulativeShare * 100) / 100;
+      const cumulativeTcs = Math.round(Number(note.deductions.tcs.amount || 0) * cumulativeShare * 100) / 100;
+      const tds = Math.round((cumulativeTds - allocatedTds) * 100) / 100;
+      const tcs = Math.round((cumulativeTcs - allocatedTcs) * 100) / 100;
+      allocatedTds = cumulativeTds;
+      allocatedTcs = cumulativeTcs;
       const amount = Math.round((gross[index] - tds + tcs) * 100) / 100;
       tr.querySelector('[data-milestone-amount]').textContent = money(amount);
       tr.querySelector('[data-milestone-tax]').textContent = `Gross ${money(gross[index])} · TDS −${money(tds)} · TCS +${money(tcs)}`;
@@ -2175,7 +2257,8 @@ function workflowTab(note) {
   const myTurn = currentStage
     && (state.user.role === 'admin' || state.user.role === STAGE_ROLE[currentStage])
     && note.steps.some((s) => s.step_type === currentStage && s.decision === 'pending'
-      && (s.assignee_id === state.user.id || s.assignee_id === null));
+      && (s.assignee_id === state.user.id || s.assignee_id === null
+        || (currentStage === 'accounts' && state.user.role === 'accounts')));
 
   const canSubmit = ['draft', 'on_hold', 'rejected'].includes(note.status)
     && (state.user.role === 'admin' || note.prepared_by === state.user.id);
@@ -2195,7 +2278,8 @@ function workflowTab(note) {
             <span class="dot ${step.decision}"></span>
             <div class="what">
               <b>${esc(STAGE_LABEL[step.step_type] || step.step_type)}</b>
-              — ${esc(step.assignee_name || 'anyone holding the role')}
+              — ${esc(step.step_type === 'accounts' && note.accounts?.workflow_reviewer_name
+                ? note.accounts.workflow_reviewer_name : step.assignee_name || 'anyone holding the role')}
               ${note.edit_request_pending && step.decision === 'pending'
                 ? '<span class="badge hold">awaiting edits</span>'
                 : step.decision !== 'pending'

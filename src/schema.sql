@@ -512,6 +512,7 @@ CREATE TABLE IF NOT EXISTS accounts_review (
 -- The Accounts form must be saved during the current approval round, after
 -- any preparer changes, before the Accounts workflow step can be approved.
 ALTER TABLE accounts_review ADD COLUMN IF NOT EXISTS workflow_reviewed_at TIMESTAMPTZ;
+ALTER TABLE accounts_review ADD COLUMN IF NOT EXISTS workflow_reviewer_name TEXT;
 
 -- ---------------------------------------------------------------------------
 -- Workflow and audit

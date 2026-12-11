@@ -39,7 +39,7 @@ const DEMO_USERS = [
   { username: 'jaswinder', full_name: 'Jaswinder Singh', designation: 'Manager-Purchase', role: 'preparer' },
   { username: 'mansi', full_name: 'Mansi Shinde', designation: 'Asst. Manager-Purchase', role: 'preparer' },
   { username: 'saurabh', full_name: 'Saurabh Patki', designation: 'Checker', role: 'checker' },
-  { username: 'abhishek', full_name: 'Abhishek Agarwal', designation: 'Checker', role: 'checker' },
+  { username: 'abhishek', full_name: 'Abhishek Agarwal', designation: 'Head of Accounts', role: 'accounts' },
   { username: 'vipul', full_name: 'Vipul Save', designation: 'Verifier', role: 'verifier' },
   { username: 'harshada', full_name: 'Harshada Save', designation: 'Verifier', role: 'verifier' },
   { username: 'accounts', full_name: 'Accounts Department', designation: 'Accounts', role: 'accounts' },

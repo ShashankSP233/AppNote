@@ -1,7 +1,7 @@
 import express from 'express';
 import { one, many, query, tx } from '../db.js';
 import { wrap, httpError, requireAuth, requireRole, audit } from '../middleware.js';
-import { loadNote } from '../notes-repo.js';
+import { loadNote, assessAccountsReadiness } from '../notes-repo.js';
 import { TDS_SECTIONS, TCS_SECTIONS, GST_RATES, SUPPLY_TYPES, suggestTds, computeDeductions, TAX_DISCLAIMER } from '../tax.js';
 import { num, round2, isValidGstin, isValidPan, panFromGstin, constitutionFromPan, stateNameFromCode } from '../domain.js';
 
@@ -97,7 +97,7 @@ router.post('/notes/:id/tax-verify', requireRole('preparer', 'accounts', 'admin'
          SET all_items_tax_verified = EXCLUDED.all_items_tax_verified,
              reviewed_by = CASE WHEN $4::boolean THEN EXCLUDED.reviewed_by ELSE accounts_review.reviewed_by END,
              reviewed_at = CASE WHEN $4::boolean THEN now() ELSE accounts_review.reviewed_at END,
-             workflow_reviewed_at = NULL, updated_at = now()`,
+             workflow_reviewed_at = NULL, workflow_reviewer_name = NULL, updated_at = now()`,
       [noteId, outstanding.count === 0, isReviewer ? req.user.id : null, isReviewer],
     );
   });
@@ -224,7 +224,7 @@ router.put('/notes/:id/accounts', requireRole('preparer', 'accounts', 'admin'), 
              $25,$26,$27,$28,$29,$30,
              CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END,
              now(),
-             CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END)
+             NULL::timestamptz)
      ON CONFLICT (note_id) DO UPDATE SET
         gst_number_checked = EXCLUDED.gst_number_checked,
         gst_status = EXCLUDED.gst_status,
@@ -257,7 +257,8 @@ router.put('/notes/:id/accounts', requireRole('preparer', 'accounts', 'admin'), 
         reviewed_by = CASE WHEN $31::boolean THEN EXCLUDED.reviewed_by ELSE accounts_review.reviewed_by END,
         reviewed_at = CASE WHEN $31::boolean THEN now() ELSE accounts_review.reviewed_at END,
         updated_at = now(),
-        workflow_reviewed_at = CASE WHEN $31::boolean THEN now() ELSE NULL::timestamptz END`,
+        workflow_reviewed_at = NULL::timestamptz,
+        workflow_reviewer_name = NULL`,
     values,
   );
 
@@ -303,6 +304,38 @@ router.put('/notes/:id/accounts', requireRole('preparer', 'accounts', 'admin'), 
     note: await loadNote(noteId, { includeSensitiveVendorDetails: true }),
     warnings: deductions.warnings,
   });
+}));
+
+/** Accounts records the actual person who completed the department review. */
+router.post('/notes/:id/accounts/confirm', requireRole('accounts', 'admin'), wrap(async (req, res) => {
+  const noteId = Number(req.params.id);
+  const note = await requireNote(noteId);
+  assertAccountsTabEditable(note, req.user);
+  if (['approved', 'closed'].includes(note.status)) {
+    throw httpError(409, 'Accounts verification cannot be changed after the note is fully approved.');
+  }
+  if (!note.accounts) throw httpError(409, 'Save the Accounts tab before confirming it.');
+
+  const reviewerName = String(req.body?.reviewer_name || '').trim();
+  if (!reviewerName) throw httpError(400, 'Enter the name of the person who completed the Accounts check.');
+  if (reviewerName.length > 120) throw httpError(400, 'The signer name must be 120 characters or fewer.');
+
+  const readiness = assessAccountsReadiness(note);
+  const blocking = readiness.blocking.filter((item) => item !== 'Accounts verification and signer name have not been confirmed.');
+  if (blocking.length) throw httpError(422, 'Complete the Accounts checks before confirming.', { blocking });
+
+  await query(
+    `UPDATE accounts_review
+        SET workflow_reviewed_at = now(), workflow_reviewer_name = $1,
+            reviewed_by = $2, reviewed_at = now(), updated_at = now()
+      WHERE note_id = $3`,
+    [reviewerName, req.user.id, noteId],
+  );
+  await audit(req, {
+    noteId, action: 'accounts_review_confirmed', entity: 'note', entityId: noteId,
+    detail: { signer_name: { from: note.accounts.workflow_reviewer_name || null, to: reviewerName } },
+  });
+  res.json({ note: await loadNote(noteId, { includeSensitiveVendorDetails: true }) });
 }));
 
 /**

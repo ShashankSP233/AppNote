@@ -49,7 +49,7 @@ async function invalidateAccountsReview(noteId) {
             tcs_base = NULL, tcs_amount = NULL, tcs_remark = NULL,
             basic_amount = NULL, gst_amount = NULL, grand_total = NULL, net_payable = NULL,
             remarks = NULL, reviewed_by = NULL, reviewed_at = NULL,
-            workflow_reviewed_at = NULL, updated_at = now()
+            workflow_reviewed_at = NULL, workflow_reviewer_name = NULL, updated_at = now()
       WHERE note_id = $1`,
     [noteId],
   );
@@ -767,7 +767,8 @@ router.post('/:id/decision', wrap(async (req, res) => {
 
   const pending = note.steps.filter((s) => s.step_type === stage.type && s.decision === 'pending');
   const mine = pending.find((s) => s.assignee_id === req.user.id)
-    || pending.find((s) => s.assignee_id === null);
+    || pending.find((s) => s.assignee_id === null)
+    || (stage.type === 'accounts' && req.user.role === 'accounts' ? pending[0] : null);
 
   if (!mine) {
     throw httpError(403, 'There is no decision pending for you at this stage.');

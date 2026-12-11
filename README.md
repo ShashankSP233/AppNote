@@ -188,6 +188,13 @@ accounts views can read bank information live when required. Vendor creation
 uses its own foreign server and a role limited to reading and inserting vendor
 rows. Reqflow remains read-only until its update fields are defined.
 
+For Reqflow-linked notes, PDF generation merges the official Reqflow requisition
+PDF as Annexure A without rasterising its pages. Set `APPNOTE_REQFLOW_DOWNLOAD_API_KEY` in AppNote and to the
+same secret in Reqflow's API server. AppNote requests the existing
+`/api/requisitions/:id/download` endpoint with `Accept: application/pdf`; it
+supports completed requisitions only. See `docs/appnote-requisition-print.md`
+in the Reqflow repository for configuring the scoped service key.
+
 ### Adding your own people
 
 Sign in as `admin` and go to **Masters → People and access**:
@@ -292,13 +299,28 @@ still go through OCR normally.
 
 Two downloads from any note:
 
-- **`.docx`** — the approval note with every annexure.
-- **`.zip`** — the same document, plus every original attachment in per-vendor
+- **`.pdf`** — the approval note with every annexure. Reqflow's official PDF
+  pages are merged directly into it.
+- **`.zip`** — the same PDF, plus every original attachment in per-vendor
   folders, plus a `CONTENTS.txt` manifest.
 
-The ZIP exists because a PDF cannot be embedded inside a Word file. Image
-quotations *are* embedded in the document; PDF ones are referenced by name and
-carried in the package.
+The note is drawn directly as a PDF (`pdfkit`); there is no Word step and no
+converter to install. For a Reqflow requisition, the layout leaves a slot at
+Annexure A and numbers every other page around it; Reqflow's original pages
+are then copied into that slot with `pdf-lib`, untouched and unstamped. If the
+Reqflow print cannot be fetched, Annexure A shows the requisition saved in
+AppNote with a warning. In the same way, each PDF attached to a quotation is
+inserted page for page straight after that vendor's annexure (and scanned
+requisition PDFs after Annexure A). Images are drawn on the annexure page. A
+PDF that cannot be opened (damaged, encrypted, over 40 pages) is named on the
+annexure with the reason. Every original, including superseded versions, is
+still in the ZIP package.
+
+The PDF uses Arial when the server has it (Windows fonts, or
+`msttcorefonts` on Linux), or a folder named by `PDF_FONT_DIR` holding
+`arial.ttf`, `arialbd.ttf`, `ariali.ttf` and `arialbi.ttf`. Without Arial it
+falls back to Liberation Sans from `pdfjs-dist`, which has no ₹ glyph, so
+amounts print as "Rs." instead.
 
 ---
 
@@ -324,7 +346,7 @@ The checks it does run:
 
 ```bash
 npm test                      # 61 unit tests: money, GST, TDS/TCS, comparison, versions, parsing
-npm run sample                # builds a sample .docx into ./sample-output
+npm run sample                # builds a sample PDF into ./sample-output
 bash test/e2e.sh              # 32 API checks against a running server
 bash test/e2e-versions.sh     # 26 API checks covering revised quotations
 bash test/e2e-users.sh        # 24 API checks covering people, roles and passwords
@@ -359,7 +381,7 @@ src/
 python/
   extract_quote.py    vendor, terms, total and line-item interpretation
   routes/             auth, masters, notes, quotations, accounts, documents
-  doc/                the .docx: front page and annexures
+  doc/                the PDF: front page, annexures, layout engine, page merge
 public/               the browser application
 test/                 unit, end-to-end and browser tests
 ```
@@ -385,12 +407,14 @@ test/                 unit, end-to-end and browser tests
    explicitly; otherwise sign-in cookies will not be sent. HTTPS is preferred.
 5. Move `UPLOAD_DIR` onto storage that is backed up — the attachments are the
    evidence behind every note.
+6. For the ₹ sign in approval-note PDFs, make Arial available: it is found
+   automatically on Windows and with `msttcorefonts` on Linux, or set
+   `PDF_FONT_DIR`. Nothing else needs installing for PDF downloads.
 
 ---
 
 ## Known limits
 
-- PDFs cannot be embedded in the Word file; the ZIP package carries them.
 - Scanned-PDF OCR needs `@napi-rs/canvas` as described above.
 - Uploads are stored on the local filesystem, not in object storage.
 - Sessions are stored in the AppNote PostgreSQL database, so they survive a

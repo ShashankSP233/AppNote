@@ -355,10 +355,20 @@ export function schedulePayments(milestones = [], {
   });
 
   const grossScheduled = round2(grossRows.reduce((s, r) => s + r.grossAmount, 0));
+  let allocatedGross = 0;
+  let allocatedTds = 0;
+  let allocatedTcs = 0;
   const rows = grossRows.map((row) => {
-    const share = num(grandTotal) > 0 ? row.grossAmount / num(grandTotal) : 0;
-    const tds = round2(num(tdsAmount) * share);
-    const tcs = round2(num(tcsAmount) * share);
+    allocatedGross = round2(allocatedGross + row.grossAmount);
+    // Allocate cumulatively so every milestone carries its proportional tax
+    // deduction/addition, while rounding pennies reconcile across the schedule.
+    const cumulativeShare = num(grandTotal) > 0 ? allocatedGross / num(grandTotal) : 0;
+    const cumulativeTds = round2(num(tdsAmount) * cumulativeShare);
+    const cumulativeTcs = round2(num(tcsAmount) * cumulativeShare);
+    const tds = round2(cumulativeTds - allocatedTds);
+    const tcs = round2(cumulativeTcs - allocatedTcs);
+    allocatedTds = cumulativeTds;
+    allocatedTcs = cumulativeTcs;
     return { ...row, tdsAmount: tds, tcsAmount: tcs, amount: round2(row.grossAmount - tds + tcs) };
   });
   const scheduled = round2(rows.reduce((s, r) => s + r.amount, 0));

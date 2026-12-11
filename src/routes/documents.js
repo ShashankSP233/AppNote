@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import archiver from 'archiver';
 import { wrap, httpError, requireAuth, audit, storedPath } from '../middleware.js';
 import { loadNote } from '../notes-repo.js';
-import { generateApprovalNote, documentFilename, buildAnnexures } from '../doc/index.js';
+import { generateApprovalNotePdf, documentFilename, buildAnnexures } from '../doc/index.js';
 import { formatDate, money, slugify } from '../domain.js';
 
 const router = express.Router();
@@ -16,16 +16,16 @@ async function requireNote(id) {
   return note;
 }
 
-/** The .docx itself. */
+/** The approval note as a PDF, with the original Reqflow PDF pages merged in. */
 router.get('/notes/:id/document', wrap(async (req, res) => {
   const note = await requireNote(req.params.id);
 
-  const buffer = await generateApprovalNote(note);
-  const filename = documentFilename(note);
+  const buffer = await generateApprovalNotePdf(note);
+  const filename = documentFilename(note, 'pdf');
 
   await audit(req, { noteId: note.id, action: 'document_generated', entity: 'note', entityId: note.id });
 
-  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+  res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   res.setHeader('Content-Length', buffer.length);
   res.send(buffer);
@@ -48,12 +48,11 @@ router.get('/notes/:id/annexures', wrap(async (req, res) => {
 }));
 
 /**
- * The complete package: the .docx plus every original attachment, because a
- * PDF quotation cannot live inside a Word file.
+ * The complete package: the approval-note PDF plus every original attachment.
  */
 router.get('/notes/:id/package', wrap(async (req, res) => {
   const note = await requireNote(req.params.id);
-  const docxBuffer = await generateApprovalNote(note);
+  const pdfBuffer = await generateApprovalNotePdf(note);
   const baseName = documentFilename(note, '').replace(/\.$/, '');
 
   res.setHeader('Content-Type', 'application/zip');
@@ -71,7 +70,7 @@ router.get('/notes/:id/package', wrap(async (req, res) => {
 
   archive.pipe(res);
 
-  archive.append(docxBuffer, { name: `${baseName}.docx` });
+  archive.append(pdfBuffer, { name: `${baseName}.pdf` });
 
   const annexures = buildAnnexures(note);
   const manifest = [];
@@ -93,7 +92,7 @@ router.get('/notes/:id/package', wrap(async (req, res) => {
   manifest.push('');
   manifest.push('CONTENTS');
   manifest.push('-'.repeat(60));
-  manifest.push(`${baseName}.docx — the approval note with all annexures`);
+  manifest.push(`${baseName}.pdf — the approval note with all annexures`);
   manifest.push('');
   manifest.push('ANNEXURES');
   manifest.push('-'.repeat(60));

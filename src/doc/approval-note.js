@@ -48,91 +48,39 @@ function titleBlock(note) {
   return children;
 }
 
-/**
- * The condensed comparison. One row per vendor, lowest first, with the price,
- * delivery and payment position and where the vendor ranked.
- */
+/** A compact front-page view; the full comparison remains in Annexure B. */
 function comparisonSummaryBlock(note) {
   // Headings take their colour from how many vendors actually quoted.
   const { headCell } = themed(note);
   const summary = note.comparison_summary;
   const children = [];
 
-  children.push(spacer(6));
-  children.push(para('Quotation details and comparison', { bold: true, size: 11, after: 4 }));
+  children.push(spacer(4));
+  children.push(para('Quotation comparison', { bold: true, size: 11, after: 3 }));
 
   if (!summary || !summary.rows.length) {
     children.push(para('No quotation has been recorded on this note.', { size: 9.5, italic: true, color: COLOURS.WARN }));
     return children;
   }
 
-  let rows;
-  if (summary.rows.length <= 3) {
-    // The office note compares vendors in columns. Keep that familiar form
-    // for up to three offers; wider tenders use a row-based table below.
-    const vendorWidth = 76 / summary.rows.length;
-    rows = [row([
-      headCell('Particulars', { width: 24, align: ALIGN.LEFT }),
-      ...summary.rows.map((entry, index) => headCell(
-        `Vendor ${index + 1}: ${entry.vendor_name}${entry.is_selected ? ' (Selected)' : ''}`,
-        { width: vendorWidth, size: 8.5, align: ALIGN.LEFT },
-      )),
-    ], { header: true })];
+  const rows = [row([
+    headCell('Vendor', { width: 55, align: ALIGN.LEFT }),
+    headCell('Landed price (₹)', { width: 27 }),
+    headCell('Selection', { width: 18 }),
+  ], { header: true })];
 
-    const comparisonLine = (label, valueFor, options = {}) => row([
-      headCell(label, { width: 24, align: ALIGN.LEFT, size: 9 }),
-      ...summary.rows.map((entry) => cell(valueFor(entry), {
-        width: vendorWidth,
-        align: options.align || ALIGN.LEFT,
-        size: options.size || 9,
-        bold: entry.is_selected,
-      })),
-    ]);
-    rows.push(comparisonLine('Landed value (₹)', (entry) => (
-      entry.landed === null ? '—' : money(entry.landed)
-    ), { align: ALIGN.RIGHT }));
-    rows.push(comparisonLine('Price rank', (entry) => (entry.price_rank ? `L${entry.price_rank}` : '—'), { align: ALIGN.CENTER }));
-    rows.push(comparisonLine('Delivery', (entry) => entry.delivery));
-    rows.push(comparisonLine('Payment terms', (entry) => entry.payment));
-    rows.push(comparisonLine('Overall rank', (entry) => (entry.overall_rank ? `#${entry.overall_rank}` : '—'), { align: ALIGN.CENTER }));
-  } else {
-    rows = [row([
-      headCell('Vendor', { width: 28, align: ALIGN.LEFT }),
-      headCell('Landed value (₹)', { width: 16 }),
-      headCell('Price rank', { width: 10 }),
-      headCell('Delivery', { width: 17 }),
-      headCell('Payment terms', { width: 20 }),
-      headCell('Overall', { width: 9 }),
-    ], { header: true })];
-
-    for (const entry of summary.rows) {
-      const selectedMark = entry.is_selected ? ' ✓' : '';
-      rows.push(row([
-        cell(`${entry.vendor_name}${selectedMark}`, { align: ALIGN.LEFT, bold: entry.is_selected }),
-        cell(entry.landed === null ? '—' : money(entry.landed), { align: ALIGN.RIGHT, bold: entry.is_selected }),
-        cell(entry.price_rank ? `L${entry.price_rank}` : '—', { align: ALIGN.CENTER }),
-        cell(entry.delivery, { align: ALIGN.LEFT, size: 9 }),
-        cell(entry.payment, { align: ALIGN.LEFT, size: 9 }),
-        cell(entry.overall_rank ? `#${entry.overall_rank}` : '—', { align: ALIGN.CENTER }),
-      ]));
-    }
+  for (const entry of summary.rows) {
+    rows.push(row([
+      cell(entry.vendor_name, { align: ALIGN.LEFT, bold: entry.is_selected }),
+      cell(entry.landed === null ? '—' : money(entry.landed), { align: ALIGN.RIGHT, bold: entry.is_selected }),
+      cell(entry.is_selected ? 'Selected' : '—', { align: ALIGN.CENTER, bold: entry.is_selected, color: entry.is_selected ? COLOURS.GOOD : COLOURS.INK }),
+    ]));
   }
 
   children.push(table(rows, { borders: GRID }));
-  children.push(para(
-    `${summary.vendorCount} offer(s) compared using the recorded price, delivery, payment and criteria information. The full comparative statement is at Annexure B.`,
-    { size: 8.5, italic: true, color: COLOURS.MUTED, before: 2, after: 4 },
-  ));
-
-  // Without a key, a yellow or orange document is just a puzzle.
-  const { theme } = themed(note);
-  if (theme.note) {
-    children.push(calloutBox(theme.note, {
-      tone: theme.key === 'single' ? 'warn' : 'neutral',
-      boldFirst: false,
-    }));
-    children.push(spacer(4));
-  }
+  children.push(para('Detailed comparison is in Annexure B.', {
+    size: 8.5, italic: true, color: COLOURS.MUTED, before: 2, after: 3,
+  }));
 
   return children;
 }
@@ -143,43 +91,14 @@ function selectionBlock(note) {
   const selected = note.selected_quotation;
 
   if (!selected) {
-    children.push(para('Vendor Selected – not yet selected', { bold: true, size: 10.5, color: COLOURS.WARN }));
+    children.push(para('Reason for selection: No vendor has been selected yet.', { size: 10, color: COLOURS.WARN }));
     return children;
   }
 
   children.push(para([
-    text('Vendor Selected – ', { bold: true, size: 10.5 }),
-    text(selected.vendor_name, { bold: true, size: 10.5 }),
-    text(selected.vendor_gstin ? ` (GST No: ${selected.vendor_gstin})` : ' (GST No: ____________)', { size: 10 }),
-    ...((selected.version_count || 1) > 1
-      ? [text(`  —  revision ${selected.version_no} of ${selected.version_count}`, { size: 9, color: COLOURS.MUTED })]
-      : []),
-  ], { before: 6, after: 2 }));
-
-  children.push(para([
-    text('Reason for selected vendor :- ', { bold: true, size: 10 }),
+    text('Reason for selection: ', { bold: true, size: 10 }),
     text(note.selection_reason || '', { size: 10 }),
-  ], { after: 4 }));
-
-  // A price that moved during negotiation is part of the case for the choice,
-  // so it belongs on the front page rather than only in the annexure.
-  const selectedRow = note.comparison?.rows?.find((r) => r.is_selected);
-  if (selectedRow?.negotiated > 0) {
-    children.push(para([
-      text('Negotiated: ', { bold: true, size: 10, color: COLOURS.GOOD }),
-      text(`the first offer from ${selected.vendor_name} was ₹${money(selectedRow.first_offer)}; it was brought down to ₹${money(selectedRow.cost.landed)}, a saving of ₹${money(selectedRow.negotiated)}. The full revision history is in the annexure.`,
-        { size: 10 }),
-    ], { after: 4 }));
-  }
-
-  const summary = note.comparison_summary;
-  if (summary && !summary.selectedIsLowest && summary.premium > 0) {
-    children.push(calloutBox([
-      'This is not the lowest offer.',
-      `${summary.selectedName} is ₹${money(summary.premium)} above ${summary.lowestName}, the lowest at ₹${money(summary.lowestLanded)}. The reason recorded above is the justification for this choice.`,
-    ], { tone: 'warn' }));
-    children.push(spacer(4));
-  }
+  ], { before: 3, after: 4 }));
 
   return children;
 }
@@ -191,7 +110,7 @@ function costTable(note) {
   const children = [];
   const totals = note.totals;
 
-  children.push(para('Payment Terms', { bold: true, size: 11, before: 6, after: 3 }));
+  children.push(para('Items', { bold: true, size: 11, before: 6, after: 3 }));
 
   const rows = [
     row([
@@ -274,12 +193,38 @@ function costTable(note) {
     moneyCell(money(totals.grandTotal, { decimals: 0 }), { bold: true, fill: band }),
   ]));
 
+  const deductions = note.deductions;
+  if (deductions.tds.applicable) {
+    rows.push(row([
+      cell(`Less: TDS — ${deductions.tds.section || 'Section not specified'} @ ${num(deductions.tds.rate)}% on ₹${money(deductions.tds.base)}`, { span: 5, align: ALIGN.RIGHT }),
+      moneyCell(`(${money(deductions.tds.amount)})`, { color: COLOURS.WARN }),
+    ]));
+  }
+  if (deductions.tcs.applicable) {
+    rows.push(row([
+      cell(`Add: TCS — ${deductions.tcs.section || 'Section not specified'} @ ${num(deductions.tcs.rate)}% on ₹${money(deductions.tcs.base)}`, { span: 5, align: ALIGN.RIGHT }),
+      moneyCell(money(deductions.tcs.amount)),
+    ]));
+  }
+  if (deductions.tds.applicable || deductions.tcs.applicable) {
+    rows.push(row([
+      cell('Net amount payable to the vendor', { span: 5, align: ALIGN.RIGHT, bold: true, fill: band }),
+      moneyCell(money(deductions.netPayable), { bold: true, fill: band }),
+    ]));
+  }
+
   children.push(table(rows, { borders: GRID }));
 
   children.push(para([
     text('Amount in words: ', { bold: true, size: 10 }),
     text(amountInWords(totals.grandTotal), { size: 10 }),
   ], { before: 4, after: 4 }));
+  if (deductions.tds.applicable || deductions.tcs.applicable) {
+    children.push(para([
+      text('Net payable in words: ', { bold: true, size: 9.5 }),
+      text(amountInWords(deductions.netPayable), { size: 9.5 }),
+    ], { before: 1, after: 4 }));
+  }
 
   return children;
 }
@@ -287,6 +232,29 @@ function costTable(note) {
 /** The commercial bullets. */
 function termsBlock(note) {
   const children = [];
+
+  children.push(para('Terms', { bold: true, size: 11, before: 6, after: 3 }));
+
+  const scheduleRows = note.schedule?.rows || [];
+  if (scheduleRows.length) {
+    children.push(para('Payment Schedule Summary', { bold: true, size: 10, before: 2, after: 2 }));
+    for (const milestone of scheduleRows) {
+      const basis = milestone.basis === 'basic' ? 'Basic'
+        : milestone.basis === 'gst' ? 'GST'
+          : milestone.basis === 'balance_gst' ? 'Balance + GST' : 'Gross';
+      const share = milestone.percent !== null && milestone.percent !== undefined
+        ? ` (${num(milestone.percent)}% of ${basis})` : '';
+      const trigger = milestone.trigger_event ? ` — ${milestone.trigger_event}` : '';
+      const due = milestone.due_date
+        ? `, due ${formatDate(milestone.due_date)}`
+        : milestone.due_offset_days !== null && milestone.due_offset_days !== undefined
+          ? `, due in ${num(milestone.due_offset_days)} days` : '';
+      children.push(bullet(
+        `${milestone.milestone || `Milestone ${milestone.line_no}`}${share}${trigger}${due}: Gross ₹${money(milestone.grossAmount ?? milestone.amount)}; TDS −₹${money(milestone.tdsAmount || 0)}; TCS +₹${money(milestone.tcsAmount || 0)}; net payment ₹${money(milestone.amount)}.`,
+      ));
+    }
+    children.push(bullet('The detailed payment schedule is at Annexure C.'));
+  }
 
   children.push(bullet(`Mode of Payment : ${note.mode_of_payment || 'NEFT/RTGS'}`));
   children.push(bullet(`Payment to be paid by M/s ${COMPANY}.`));
@@ -296,227 +264,6 @@ function termsBlock(note) {
   children.push(bullet(note.ld_applicable
     ? `Liquidated damages (LD): Applicable${note.ld_days_after_activation != null ? ` after ${note.ld_days_after_activation} days from activation` : ''}${note.ld_percentage != null ? ` at ${note.ld_percentage}%` : ''}.`
     : 'Liquidated damages (LD): Not applicable.'));
-  if (note.milestones.length) {
-    children.push(bullet('The payment schedule is at Annexure C.'));
-  }
-
-  return children;
-}
-
-/**
- * The accounts block: the registration checks, the item-wise tax position and
- * the TDS/TCS settlement, which is what actually gets paid.
- */
-function accountsBlock(note) {
-  // Headings take their colour from how many vendors actually quoted.
-  const { headCell, band } = themed(note);
-  const children = [];
-  const accounts = note.accounts;
-  const deductions = note.deductions;
-
-  if (!accounts && !deductions.tds.applicable && !deductions.tcs.applicable) return children;
-
-  children.push(para('Accounts verification', { bold: true, size: 11, before: 8, after: 3 }));
-
-  const verifiedCount = note.items.filter((i) => i.tax_verified).length;
-  const tick = (value) => (value ? 'Verified' : 'Not verified');
-
-  children.push(table([
-    row([
-      headCell('GST No.', { width: 25 }),
-      headCell('PAN No.', { width: 25 }),
-      headCell('Bank details', { width: 25 }),
-      headCell('Item-wise tax', { width: 25 }),
-    ], { header: true }),
-    row([
-      cell(tick(accounts?.gst_number_checked), {
-        align: ALIGN.CENTER,
-        color: accounts?.gst_number_checked ? COLOURS.GOOD : COLOURS.WARN,
-      }),
-      cell(tick(accounts?.pan_number_checked), {
-        align: ALIGN.CENTER,
-        color: accounts?.pan_number_checked ? COLOURS.GOOD : COLOURS.WARN,
-      }),
-      cell(tick(accounts?.bank_details_checked), {
-        align: ALIGN.CENTER,
-        color: accounts?.bank_details_checked ? COLOURS.GOOD : COLOURS.WARN,
-      }),
-      cell(`${verifiedCount} of ${note.items.length} confirmed`, {
-        align: ALIGN.CENTER,
-        color: verifiedCount === note.items.length && note.items.length ? COLOURS.GOOD : COLOURS.WARN,
-      }),
-    ]),
-  ], { borders: GRID }));
-
-  if (deductions.tds.applicable || deductions.tcs.applicable) {
-    const settlement = [
-      row([
-        headCell('Particulars', { width: 55, align: ALIGN.LEFT }),
-        headCell('Section', { width: 15 }),
-        headCell('Rate', { width: 10 }),
-        headCell('Amount (₹)', { width: 20 }),
-      ], { header: true }),
-      row([
-        cell('Grand total of the note', { align: ALIGN.LEFT }),
-        cell('—', { align: ALIGN.CENTER }),
-        cell('—', { align: ALIGN.CENTER }),
-        moneyCell(money(deductions.grandTotal)),
-      ]),
-    ];
-
-    if (deductions.tds.applicable) {
-      settlement.push(row([
-        cell(`Less: TDS on ₹${money(deductions.tds.base)}`, { align: ALIGN.LEFT }),
-        cell(deductions.tds.section || '—', { align: ALIGN.CENTER }),
-        cell(`${num(deductions.tds.rate)}%`, { align: ALIGN.CENTER }),
-        moneyCell(`(${money(deductions.tds.amount)})`, { color: COLOURS.WARN }),
-      ]));
-    }
-
-    if (deductions.tcs.applicable) {
-      settlement.push(row([
-        cell(`Add: TCS on ₹${money(deductions.tcs.base)}`, { align: ALIGN.LEFT }),
-        cell(deductions.tcs.section || '—', { align: ALIGN.CENTER }),
-        cell(`${num(deductions.tcs.rate)}%`, { align: ALIGN.CENTER }),
-        moneyCell(money(deductions.tcs.amount)),
-      ]));
-    }
-
-    settlement.push(row([
-      cell('Net amount payable to the vendor', { align: ALIGN.LEFT, bold: true, fill: band }),
-      cell('', { fill: band }),
-      cell('', { fill: band }),
-      moneyCell(money(deductions.netPayable), { bold: true, fill: band }),
-    ]));
-
-    children.push(spacer(3));
-    children.push(table(settlement, { borders: GRID }));
-
-    children.push(para([
-      text('Net payable in words: ', { bold: true, size: 9.5 }),
-      text(amountInWords(deductions.netPayable), { size: 9.5 }),
-    ], { before: 3, after: 3 }));
-
-    if (accounts?.tds_remark) children.push(para(`TDS note: ${accounts.tds_remark}`, { size: 8.5, color: COLOURS.MUTED }));
-    if (accounts?.tcs_remark) children.push(para(`TCS note: ${accounts.tcs_remark}`, { size: 8.5, color: COLOURS.MUTED }));
-  }
-
-  if (accounts?.remarks) {
-    children.push(para([text('Accounts remarks: ', { bold: true, size: 9 }), text(accounts.remarks, { size: 9 })], { before: 2 }));
-  }
-
-  return children;
-}
-
-/**
- * Post-delivery verification — the last page of the document.
- *
- * This page is filled in by hand after the goods arrive, long after the note
- * itself is approved, so it stands on its own at the back where it can be
- * printed or detached without carrying the rest of the note with it. That is
- * also why it repeats the note number, vendor and date: on its own it still
- * has to say which purchase it belongs to.
- */
-export function buildPostDeliveryPage(note) {
-  // Headings take their colour from how many vendors actually quoted.
-  const { headCell } = themed(note);
-  const children = [];
-
-  children.push(para('POST-DELIVERY VERIFICATION', {
-    bold: true, size: 13, align: ALIGN.CENTER, color: COLOURS.ACCENT,
-    pageBreakBefore: true, after: 2,
-  }));
-  children.push(para('To be completed on receipt of the goods or on completion of the service', {
-    size: 9.5, italic: true, align: ALIGN.CENTER, color: COLOURS.MUTED, after: 8,
-  }));
-
-  // The page may be detached, so it restates what it belongs to.
-  children.push(table([
-    row([
-      headCell('Approval Note', { width: 18, align: ALIGN.LEFT }),
-      cell(note.note_no || `#${note.id}`, { width: 32, align: ALIGN.LEFT }),
-      headCell('Dated', { width: 14, align: ALIGN.LEFT }),
-      cell(formatDate(note.note_date), { width: 36, align: ALIGN.LEFT }),
-    ]),
-    row([
-      headCell('Vendor', { align: ALIGN.LEFT }),
-      cell(note.selected_quotation?.vendor_name || '—', { align: ALIGN.LEFT }),
-      headCell('Project', { align: ALIGN.LEFT }),
-      cell(note.project_name || '—', { align: ALIGN.LEFT }),
-    ]),
-    row([
-      headCell('Subject', { align: ALIGN.LEFT }),
-      cell(note.subject || '', { span: 3, align: ALIGN.LEFT }),
-    ]),
-  ], { borders: GRID }));
-
-  children.push(spacer(8));
-
-  const rows = [
-    row([
-      headCell('Sr. no', { width: 7 }),
-      headCell('Particulars', { width: 38, align: ALIGN.LEFT }),
-      headCell('Qty ordered', { width: 11 }),
-      headCell('Item delivered / Service availed', { width: 22 }),
-      headCell('Name & Sign', { width: 22 }),
-    ], { header: true }),
-  ];
-
-  // The whole schedule goes on this page — it is no longer sharing space with
-  // the front page, so there is no reason to cap the list.
-  const lines = note.items.length
-    ? note.items
-    : [{ description: note.item_description || note.subject || '' }];
-
-  lines.forEach((item, index) => {
-    rows.push(row([
-      cell(String(item.line_no ?? index + 1), { align: ALIGN.CENTER }),
-      cell(item.description, { align: ALIGN.LEFT }),
-      cell(item.quantity !== undefined ? `${qty(item.quantity)} ${item.unit || ''}`.trim() : '', { align: ALIGN.CENTER }),
-      cell('', {}),
-      cell('', {}),
-    ]));
-  });
-
-  children.push(table(rows, { borders: GRID }));
-
-  children.push(spacer(10));
-
-  // Space to record when it actually arrived and who accepted it.
-  children.push(table([
-    row([
-      headCell('Date of receipt', { width: 25, align: ALIGN.LEFT }),
-      cell('', { width: 25 }),
-      headCell('Challan / Invoice no.', { width: 25, align: ALIGN.LEFT }),
-      cell('', { width: 25 }),
-    ]),
-    row([
-      headCell('Remarks on condition / shortfall', { align: ALIGN.LEFT }),
-      cell('', { span: 3 }),
-    ]),
-  ], { borders: GRID }));
-
-  children.push(spacer(14));
-
-  children.push(table([
-    row([
-      cell([para('Received and verified by', { bold: true, size: 9, after: 20 })],
-        { width: 33, borders: NO_BORDER, align: ALIGN.LEFT }),
-      cell([para('Store / Site in-charge', { bold: true, size: 9, after: 20 })],
-        { width: 33, borders: NO_BORDER, align: ALIGN.LEFT }),
-      cell([para('Project In-charge', { bold: true, size: 9, after: 20 })],
-        { width: 34, borders: NO_BORDER, align: ALIGN.LEFT }),
-    ]),
-    row([
-      cell([para('Name & Sign: ________________', { size: 9 }), para('Date: ____________', { size: 9 })],
-        { borders: NO_BORDER, align: ALIGN.LEFT }),
-      cell([para('Name & Sign: ________________', { size: 9 }), para('Date: ____________', { size: 9 })],
-        { borders: NO_BORDER, align: ALIGN.LEFT }),
-      cell([para('Name & Sign: ________________', { size: 9 }), para('Date: ____________', { size: 9 })],
-        { borders: NO_BORDER, align: ALIGN.LEFT }),
-    ]),
-  ], { borders: NO_BORDER }));
-
   return children;
 }
 
@@ -551,7 +298,9 @@ function signatureBlock(note) {
   for (const step of note.steps) {
     slots.push({
       role: stageLabel[step.step_type] || step.step_type,
-      name: step.assignee_name || step.assignee_full_name || '',
+      name: step.step_type === 'accounts' && note.accounts?.workflow_reviewer_name
+        ? note.accounts.workflow_reviewer_name
+        : step.assignee_name || step.assignee_full_name || '',
       decision: step.decision,
       at: step.decided_at,
     });
@@ -645,9 +394,7 @@ export function buildFrontPage(note, { annexureIndex = [] } = {}) {
   children.push(...selectionBlock(note));
   children.push(...costTable(note));
   children.push(...termsBlock(note));
-  children.push(...accountsBlock(note));
-  // Post-delivery verification is not here: it is filled in weeks later, so it
-  // sits on its own page at the back of the document.
+  // Receipt verification belongs in the later AppNote paynote workflow.
   children.push(...signatureBlock(note));
   children.push(...workflowCommentsBlock(note));
 

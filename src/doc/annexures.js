@@ -8,10 +8,9 @@
 // Each one carries its letter in its heading, and the front page lists them.
 
 import fs from 'node:fs';
-import { ImageRun, Paragraph } from 'docx';
 import {
-  para, text, heading, spacer, cell, headCell, moneyCell, table, row,
-  calloutBox, themed, ALIGN, GRID, BOX, NO_BORDER, COLOURS,
+  para, text, spacer, cell, moneyCell, table, row,
+  calloutBox, themed, image, externalPages, ALIGN, GRID, COLOURS,
 } from './helpers.js';
 import { money, qty, formatDate, num, round2, amountInWords } from '../domain.js';
 import { shortTerms, shortDelivery } from '../comparison.js';
@@ -31,10 +30,12 @@ function annexureHeading(letter, title, { pageBreak = true } = {}) {
 // Annexure A — the requisition
 // ---------------------------------------------------------------------------
 
-export function requisitionAnnexure(note, letter) {
+export function requisitionAnnexure(note, letter, { printWarning = null, attachments = {} } = {}) {
   // Headings take their colour from how many vendors actually quoted.
   const { headCell } = themed(note);
   const children = [...annexureHeading(letter, 'Requisition')];
+
+  if (printWarning) children.push(calloutBox(printWarning, { tone: 'warn' }));
 
   if ((!note.requisition_id && !(note.requisition_source === 'reqflow' && note.requisition_source_id))
       || note.requisition_source_unavailable) {
@@ -106,10 +107,18 @@ export function requisitionAnnexure(note, letter) {
   const scans = (note.files || []).filter((f) => f.kind === 'requisition');
   if (scans.length) {
     children.push(spacer(6));
-    children.push(...embedFiles(scans, 'Scanned requisition'));
+    children.push(...embedFiles(scans, 'Scanned requisition', { attachments }));
   }
 
   return children;
+}
+
+/**
+ * Annexure A for a Reqflow requisition: Reqflow's own PDF print, inserted
+ * page for page at this point of the document.
+ */
+export function reqflowRequisitionAnnexure(pageCount) {
+  return [externalPages('reqflow', pageCount)];
 }
 
 // ---------------------------------------------------------------------------
@@ -432,37 +441,47 @@ export function scheduleAnnexure(note, letter) {
 // Annexure D onwards — the quotations themselves
 // ---------------------------------------------------------------------------
 
-const IMAGE_EXT = { '.png': 'png', '.jpg': 'jpg', '.jpeg': 'jpg', '.bmp': 'bmp', '.gif': 'gif' };
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.bmp', '.gif', '.webp']);
 
-function embedFiles(files, label) {
+export const isPdfFile = (file) => /\.pdf$/i.test(file.original_name || '') || file.mime_type === 'application/pdf';
+
+/** The slot an attached PDF's pages go into, for src/doc/index.js to fill. */
+export const attachmentKey = (file) => `file:${file.stored_name}`;
+
+/**
+ * Images are drawn on the page. A PDF is inserted page for page right here,
+ * once src/doc/index.js has opened it and passed it in as
+ * attachments[stored_name] = { pageCount } or { error }.
+ */
+function embedFiles(files, label, { attachments = {} } = {}) {
   const children = [];
 
   for (const file of files) {
     const ext = (file.original_name || '').toLowerCase().match(/\.[a-z0-9]+$/)?.[0] || '';
-    const imageType = IMAGE_EXT[ext];
+    const pdf = isPdfFile(file) ? attachments[file.stored_name] : null;
 
-    if (imageType) {
+    if (pdf?.pageCount) {
+      children.push(para(
+        `${label}: ${file.original_name} — ${pdf.pageCount} page${pdf.pageCount === 1 ? '' : 's'} as received, inserted on the following page${pdf.pageCount === 1 ? '' : 's'}.`,
+        { size: 9, color: COLOURS.MUTED },
+      ));
+      children.push(externalPages(attachmentKey(file), pdf.pageCount));
+    } else if (IMAGE_EXT.has(ext)) {
       try {
         const data = fs.readFileSync(storedPath(file.stored_name));
         children.push(para(`${label}: ${file.original_name}`, { size: 8.5, color: COLOURS.MUTED, after: 2 }));
-        children.push(new Paragraph({
-          children: [new ImageRun({
-            data,
-            type: imageType === 'jpg' ? 'jpg' : imageType,
-            transformation: { width: 540, height: 700 },
-          })],
-          alignment: ALIGN.CENTER,
-        }));
+        children.push(image(data, { width: 405, height: 525 }));
       } catch (error) {
         children.push(para(`${label}: ${file.original_name} — the image could not be embedded (${error.message}).`,
           { size: 8.5, color: COLOURS.WARN }));
       }
     } else {
-      // A PDF cannot be embedded in a .docx. The ZIP package carries the
-      // original, and this line tells the reader where to find it.
+      // The ZIP package carries the original, and this line tells the
+      // reader where to find it.
+      const reason = pdf?.error ? ` It could not be inserted here: ${pdf.error}` : '';
       children.push(para(
-        `${label}: ${file.original_name} is attached separately in the document package (${Math.round((file.size_bytes || 0) / 1024)} KB).`,
-        { size: 9, color: COLOURS.MUTED },
+        `${label}: ${file.original_name} is attached separately in the document package (${Math.round((file.size_bytes || 0) / 1024)} KB).${reason}`,
+        { size: 9, color: pdf?.error ? COLOURS.WARN : COLOURS.MUTED },
       ));
     }
   }
@@ -470,7 +489,7 @@ function embedFiles(files, label) {
   return children;
 }
 
-export function quotationAnnexure(note, quotation, letter) {
+export function quotationAnnexure(note, quotation, letter, { attachments = {} } = {}) {
   // Headings take their colour from how many vendors actually quoted.
   const { headCell } = themed(note);
   const versions = quotation.version_count || 1;
@@ -675,7 +694,7 @@ export function quotationAnnexure(note, quotation, letter) {
   if (quotation.files?.length) {
     children.push(spacer(6));
     children.push(para('Copy of the quotation as received', { bold: true, size: 10, after: 3 }));
-    children.push(...embedFiles(quotation.files, 'Attachment'));
+    children.push(...embedFiles(quotation.files, 'Attachment', { attachments }));
   } else {
     children.push(spacer(4));
     children.push(calloutBox('No copy of this quotation is attached.', { tone: 'warn' }));
