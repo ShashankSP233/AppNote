@@ -258,7 +258,7 @@ function actualRows(payNote, cols) {
     rows.push(makeRow(cols, { sr: letter, description: `${payNote.pay_note_no.split('/').pop()} · ${describe(payNote)}` }, { bold: true, merge: true }));
     payNote.items.forEach((line, lineIndex) => rows.push(makeRow(cols, lineValues(line, lineIndex))));
     if (num(payNote.advance_adjusted) > 0) {
-      rows.push(makeRow(cols, { description: 'Less: Advance already paid, adjusted', net: `(${amount(payNote.advance_adjusted)})` }, { merge: true }));
+      rows.push(makeRow(cols, { description: 'Less: Advance already paid, adjusted at its full value (TDS on it was deducted when it was paid)', net: `(${amount(payNote.advance_adjusted)})` }, { merge: true }));
     }
     if (num(payNote.ld_amount) > 0) {
       rows.push(makeRow(cols, {
