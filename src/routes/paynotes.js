@@ -87,6 +87,9 @@ function assertAccountsCanEdit(payNote, user) {
   }
 }
 
+/** Accounts staff, or an administrator. */
+const isAccountsUser = (user) => ['accounts', 'admin'].includes(user?.role);
+
 const text = (value, max = 4000) => {
   const clean = String(value ?? '').trim();
   if (clean.length > max) throw httpError(400, `Keep each text under ${max} characters.`);
@@ -264,6 +267,15 @@ router.get('/inbox', wrap(async (req, res) => {
   const closures = closing.filter((note) => userHasOpenWorkflowStep(
     { ...note, steps: closureSteps.filter((s) => s.note_id === note.id) }, user,
   ));
+  // Accounts: fully paid notes to close, and those still waiting on an original invoice.
+  if (isAccountsUser(user)) {
+    const done = (await listPaymentNotes({ status: 'approved' })).filter((n) => n.payment_status.key === 'fully_paid');
+    for (const n of done) {
+      if (!closures.some((c) => Number(c.id) === Number(n.id))) {
+        closures.push({ id: n.id, note_no: n.note_no, subject: n.subject, status: n.status, selected_vendor: n.selected_vendor, needs: n.payment_status.ready ? 'Close the note' : 'Original invoice' });
+      }
+    }
+  }
 
   res.json({ pay_notes: payNotes, closures });
 }));
@@ -282,6 +294,7 @@ router.get('/note/:noteId', wrap(async (req, res) => {
       closure_reason: note.closure_reason,
       short_closed: note.short_closed,
       closure_requested_at: note.closure_requested_at,
+      closed_by_name: note.closed_by_name,
       totals: note.totals,
       deductions: note.deductions,
       items: note.items,
@@ -290,7 +303,8 @@ router.get('/note/:noteId', wrap(async (req, res) => {
     summary,
     closure_steps: closureSteps,
     closure_my_turn: note.status === 'pending_closure' && userHasOpenWorkflowStep(doc, req.user),
-    closure_suggested_assignments: suggestedAssignments(note.steps, CLOSURE_STAGES),
+    // Accounts makes the payments, so Accounts closes the note.
+    can_close_role: isAccountsUser(req.user),
     can_raise: note.status === 'approved' && isPreparerOf(note, req.user),
   });
 }));
@@ -601,6 +615,33 @@ router.delete('/:id/files/:fileId', wrap(async (req, res) => {
 // Workflow
 // ---------------------------------------------------------------------------
 
+/**
+ * Accounts records the original (hard copy) of the invoice, or takes the
+ * record back. Payment runs on the soft copy; the note closes only once
+ * every original is in.
+ */
+router.post('/:id/original-invoice', wrap(async (req, res) => {
+  const payNote = await requirePayNote(req.params.id);
+  if (!isAccountsUser(req.user)) throw httpError(403, 'Accounts records the original invoice.');
+  if (payNote.is_advance || payNote.kind === 'gst_release') throw httpError(400, 'This Pay Note has no invoice of its own.');
+  if (['cancelled', 'rejected'].includes(payNote.status)) throw httpError(409, 'This Pay Note no longer counts.');
+  if (payNote.note.status === 'closed') throw httpError(409, 'The approval note is closed.');
+  const received = req.body?.received !== false;
+  const on = received ? dateOrNull(req.body?.received_on) || new Date().toISOString().slice(0, 10) : null;
+  await query(
+    `UPDATE pay_notes
+        SET hard_copy_received_on = $2, hard_copy_received_by = $3, hard_copy_received_name = $4,
+            hard_copy_remark = $5, updated_at = now()
+      WHERE id = $1`,
+    [payNote.id, on, received ? req.user.id : null, received ? req.user.full_name : null, received ? text(req.body?.remark, 1000) : null],
+  );
+  await audit(req, {
+    noteId: payNote.note_id, action: received ? 'original_invoice_received' : 'original_invoice_unmarked',
+    entity: 'pay_note', entityId: payNote.id, detail: { received_on: on, remark: req.body?.remark || null },
+  });
+  res.json({ pay_note: await loadPayNote(payNote.id) });
+}));
+
 router.post('/:id/submit', wrap(async (req, res) => {
   let payNote = await requirePayNote(req.params.id);
   if (!EDITABLE.includes(payNote.status)) throw httpError(409, 'This Pay Note has already been submitted.');
@@ -770,14 +811,22 @@ router.get('/:id/audit', wrap(async (req, res) => {
 // Closing the approval note
 // ---------------------------------------------------------------------------
 
-router.post('/note/:noteId/request-closure', wrap(async (req, res) => {
+/**
+ * Accounts closes the approval note once every Pay Note is finished and the
+ * original of every invoice has been received. Closing with money still owed
+ * is a short-close and needs the reason.
+ */
+router.post('/note/:noteId/close', wrap(async (req, res) => {
   const note = await requirePaymentNote(req.params.noteId);
-  if (note.status !== 'approved') throw httpError(409, 'Only an approved note in payment can be sent for closure.');
-  if (!isPreparerOf(note, req.user)) throw httpError(403, 'Only the person who prepared the approval note can request its closure.');
+  if (!isAccountsUser(req.user)) throw httpError(403, 'Accounts closes the approval note.');
+  if (!['approved', 'pending_closure'].includes(note.status)) throw httpError(409, 'This note is not open for payment, so it cannot be closed.');
 
   const summary = await paymentSummary(note);
   if (summary.open_pay_notes) {
     throw httpError(409, 'Some Pay Notes are still open. Finish, cancel or delete them first.');
+  }
+  if (summary.originals_awaited.length) {
+    throw httpError(409, `The original invoice is not yet received for ${summary.originals_awaited.map((p) => p.pay_note_no.split('/').pop()).join(', ')}. Mark it received on the Pay Note first.`);
   }
   const owed = summary.ledger.balance > TOLERANCE || summary.ledger.gst_hold_outstanding > TOLERANCE;
   const reason = text(req.body?.reason);
@@ -786,23 +835,15 @@ router.post('/note/:noteId/request-closure', wrap(async (req, res) => {
       balance: summary.ledger.balance, gst_hold_outstanding: summary.ledger.gst_hold_outstanding,
     });
   }
-
-  const assigned = await resolveAssignments(
-    req.body?.assignments ?? suggestedAssignments(note.steps, CLOSURE_STAGES),
-    CLOSURE_STAGES,
+  await query(
+    `UPDATE approval_notes
+        SET status = 'closed', current_stage = NULL, closed_at = now(), closed_by = $2, closed_by_name = $3,
+            closure_reason = $4, short_closed = $5, updated_at = now()
+      WHERE id = $1`,
+    [note.id, req.user.id, req.user.full_name, reason, owed],
   );
-  await tx(async () => {
-    await closureFlow.insertSteps(note.id, assigned);
-    await query(
-      `UPDATE approval_notes
-          SET status = 'pending_closure', current_stage = 'accounts', closure_requested_at = now(),
-              closure_requested_by = $2, closure_reason = $3, short_closed = $4, updated_at = now()
-        WHERE id = $1`,
-      [note.id, req.user.id, reason, owed],
-    );
-  });
   await audit(req, {
-    noteId: note.id, action: 'closure_requested', entity: 'note', entityId: note.id,
+    noteId: note.id, action: 'note_closed', entity: 'note', entityId: note.id,
     detail: { short_closed: owed, reason, balance: summary.ledger.balance },
   });
   res.json({ ok: true });

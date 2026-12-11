@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeLine, computePayNote, computeLd, paymentLedger, paymentStatus, varianceReasons, ldTermsText,
+  needsOriginalInvoice, originalsAwaited,
 } from '../src/paynote-calc.js';
 import { assessPayNoteReadiness, assessPayNoteAccountsReadiness, draftLines, looksLikeAdvance } from '../src/paynotes-repo.js';
 
@@ -345,4 +346,22 @@ test('drafting: an advance milestone becomes one line; an invoice copies the app
   assert.equal(computeLine({ ...invoice[2], quantity: 5 }).bill_amount, 475);
   assert.equal(looksLikeAdvance({ milestone: 'Advance against PO' }), true);
   assert.equal(looksLikeAdvance({ milestone: 'Balance on delivery' }), false);
+});
+
+test('the original invoice: needed on invoice Pay Notes only, and a fully paid note waits for it', () => {
+  const advance = { id: 1, kind: 'milestone', is_advance: true, status: 'paid', gross_total: 100, tds_total: 0, amount_payable: 100, paid_amount: 100 };
+  const invoice = { id: 2, kind: 'milestone', is_advance: false, status: 'paid', gross_total: 300, tds_total: 0, advance_adjusted: 100, amount_payable: 200, paid_amount: 200 };
+  const release = { id: 3, kind: 'gst_release', status: 'paid', gross_total: 0, amount_payable: 0, paid_amount: 0 };
+  const cancelled = { id: 4, kind: 'milestone', is_advance: false, status: 'cancelled' };
+  assert.deepEqual([advance, invoice, release, cancelled].map(needsOriginalInvoice), [false, true, false, false]);
+  assert.deepEqual(originalsAwaited([advance, invoice, release, cancelled]).map((p) => p.id), [2]);
+
+  const ledger = paymentLedger([advance, invoice], { approvedGross: 300, approvedNet: 300 });
+  const waiting = paymentStatus({ status: 'approved' }, [advance, invoice], ledger);
+  assert.equal(waiting.key, 'fully_paid');
+  assert.equal(waiting.ready, false);
+  const received = { ...invoice, hard_copy_received_on: '2026-12-11' };
+  const ready = paymentStatus({ status: 'approved' }, [advance, received], ledger);
+  assert.equal(ready.ready, true);
+  assert.match(ready.label, /ready to close/);
 });

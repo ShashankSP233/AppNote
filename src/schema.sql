@@ -863,6 +863,16 @@ ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_confirmed_name TEXT;
 -- 194Q: what each Pay Note added to the seller's purchases for the year.
 ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS purchase_value NUMERIC(16,2);
 
+-- Payment runs on the soft copy of the invoice; Accounts records when the
+-- original (hard copy) arrives. Every invoice Pay Note needs it before the
+-- approval note can be closed, and Accounts closes the note.
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS hard_copy_received_on DATE;
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS hard_copy_received_by INTEGER REFERENCES users(id);
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS hard_copy_received_name TEXT;
+ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS hard_copy_remark TEXT;
+ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS closed_by INTEGER REFERENCES users(id);
+ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS closed_by_name TEXT;
+
 -- GST on hold: chosen on the approval note (preparer or Accounts) and per
 -- line on each Pay Note. A held line holds all its GST unless an amount is typed.
 ALTER TABLE accounts_review ADD COLUMN IF NOT EXISTS gst_hold BOOLEAN NOT NULL DEFAULT FALSE;

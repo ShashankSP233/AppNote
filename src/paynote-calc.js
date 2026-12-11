@@ -303,6 +303,16 @@ const DEAD = new Set(['cancelled', 'rejected']);
 const live = (payNote) => !DEAD.has(payNote.status);
 
 /**
+ * True when a Pay Note pays against a vendor invoice, so Accounts must receive
+ * the original (hard copy) before the approval note is closed. Advances and
+ * GST releases have no invoice of their own.
+ */
+export const needsOriginalInvoice = (payNote) => live(payNote) && payNote.kind !== 'gst_release' && !payNote.is_advance;
+
+/** Invoice Pay Notes whose original invoice has not been received yet. */
+export const originalsAwaited = (payNotes = []) => payNotes.filter((p) => needsOriginalInvoice(p) && !p.hard_copy_received_on);
+
+/**
  * Where an approval note stands on payment. `payNotes` carry their totals,
  * status, kind, is_advance, advance_adjusted and `paid_amount` (the sum of
  * recorded transfers). `approved` is the approval note's own figures.
@@ -369,7 +379,9 @@ export function paymentStatus(note, payNotes = [], ledger = paymentLedger(payNot
   if (!counted.length) return { key: 'not_started', label: 'Not started' };
   const open = counted.some((p) => p.status !== 'paid');
   if (!open && ledger.balance <= TOLERANCE && ledger.gst_hold_outstanding <= TOLERANCE) {
-    return { key: 'fully_paid', label: 'Fully paid' };
+    return originalsAwaited(payNotes).length
+      ? { key: 'fully_paid', label: 'Fully paid — original invoice awaited', ready: false }
+      : { key: 'fully_paid', label: 'Fully paid — ready to close', ready: true };
   }
   return { key: 'in_progress', label: 'In progress' };
 }
