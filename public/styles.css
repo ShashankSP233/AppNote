@@ -723,3 +723,8 @@ select.req-results option:checked { background: var(--navy); color: #fff; }
   .card { box-shadow: none; border-color: #999; }
   .card-body.tight { overflow: visible !important; }
 }
+
+/* Pay Notes: wide, horizontally scrolling tables keep their headings in place
+   (a sticky heading inside a scroll box would slide over the first row). */
+.table-scroll { overflow-x: auto; }
+.table-scroll table.data th { position: static; }

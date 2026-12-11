@@ -6,6 +6,8 @@
 // every field editable, and nothing leaves that screen until a person confirms
 // it.
 
+import { mountPayNotes } from './paynotes.js';
+
 const api = {
   async call(path, { method = 'GET', body, form } = {}) {
     const options = { method, headers: {} };
@@ -92,7 +94,8 @@ const STATUS_LABEL = {
   pending_accounts: 'With accounts',
   pending_approval: 'With approvers',
   on_hold: 'On hold',
-  approved: 'Approved',
+  approved: 'Approved — in payment',
+  pending_closure: 'Closure sign-off',
   rejected: 'Rejected',
   closed: 'Closed',
 };
@@ -101,7 +104,7 @@ const STATUS_CLASS = {
   draft: 'draft',
   pending_check: 'pending', pending_verify: 'pending',
   pending_accounts: 'pending', pending_approval: 'pending',
-  on_hold: 'hold', approved: 'approved', rejected: 'rejected', closed: 'draft',
+  on_hold: 'hold', approved: 'approved', pending_closure: 'hold', rejected: 'rejected', closed: 'draft',
 };
 
 /**
@@ -248,6 +251,12 @@ async function route() {
   try {
     if (section === 'notes' && id) {
       await renderNote(Number(id), sub);
+    } else if (section === 'paynotes' && id) {
+      await payNotes.renderNotePayments(Number(id));
+    } else if (section === 'paynotes') {
+      await payNotes.renderList();
+    } else if (section === 'paynote' && id) {
+      await payNotes.renderPayNote(Number(id));
     } else if (section === 'inbox') {
       await renderList({ inbox: true });
     } else if (section === 'masters') {
@@ -326,10 +335,14 @@ async function start() {
 
 async function refreshInboxCount() {
   try {
-    const { notes } = await api.get('/notes/inbox');
+    const [{ notes }, payNoteCount] = await Promise.all([
+      api.get('/notes/inbox'),
+      payNotes.inboxCount().catch(() => 0),
+    ]);
+    const total = notes.length + payNoteCount;
     const badge = el('inbox-count');
-    badge.textContent = notes.length;
-    badge.hidden = notes.length === 0;
+    badge.textContent = total;
+    badge.hidden = total === 0;
   } catch { /* not critical */ }
 }
 
@@ -355,9 +368,11 @@ async function renderList({ inbox = false }) {
     </div>
     <div class="card">
       <div class="card-body tight" id="list-body">${listTable(notes, inbox)}</div>
-    </div>`;
+    </div>
+    ${inbox ? await payNotes.inboxSection().catch(() => '') : ''}`;
 
   el('new-note')?.addEventListener('click', newNoteDialog);
+  if (inbox) payNotes.wireInbox();
 
   el('search')?.addEventListener('input', debounce(async (event) => {
     const q = event.target.value.trim();
@@ -593,6 +608,7 @@ async function renderNote(id, tab) {
       ${statusBadge(note.status, note.edit_request_pending)}
       <div class="spacer"></div>
       ${editable(note) ? `<button class="btn ${editing(note) ? 'primary' : ''}" id="edit-note-toggle">${editing(note) ? 'Done editing' : 'Edit'}</button>` : ''}
+      ${['approved', 'pending_closure', 'closed'].includes(note.status) ? '<button class="btn primary" id="open-pay-notes">Pay Notes</button>' : ''}
       <button class="btn" id="download-pdf">Download PDF</button>
       <button class="btn" id="download-package">Download package (.zip)</button>
     </div>
@@ -615,6 +631,7 @@ async function renderNote(id, tab) {
   view().querySelectorAll('[data-tab]').forEach((button) => {
     button.addEventListener('click', () => go(`#notes/${note.id}/${button.dataset.tab}`));
   });
+  el('open-pay-notes')?.addEventListener('click', () => go(`#paynotes/${note.id}`));
   el('download-pdf').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/notes/${note.id}/document`, `Approval-Note-${note.id}.pdf`));
   el('download-package').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/notes/${note.id}/package`, `Approval-Note-${note.id}.zip`));
   el('edit-note-toggle')?.addEventListener('click', async () => {
@@ -2441,7 +2458,9 @@ function workflowTab(note) {
         ` : ''}
 
         ${!canSubmit && !myTurn ? `<p class="muted">
-          ${note.status === 'approved' ? 'This note has been approved in full.'
+          ${note.status === 'approved' ? `This note has been approved in full and is now in payment. <a href="#paynotes/${note.id}">Open its Pay Notes →</a>`
+            : note.status === 'pending_closure' ? `All payments are done and the note is in closure sign-off. <a href="#paynotes/${note.id}">Open its Pay Notes →</a>`
+            : note.status === 'closed' ? `This note is closed. <a href="#paynotes/${note.id}">See its Pay Notes →</a>`
             : note.status === 'draft' ? 'This note is still being prepared.'
             : `This note is at the ${esc(note.status === 'pending_check' ? 'Checker and Accounts' : STAGE_LABEL[currentStage] || note.status)} stage. There is nothing for you to do on it.`}</p>` : ''}
 
@@ -2818,6 +2837,16 @@ async function renderMasters() {
   wireUsers();
 
 }
+
+// ---------------------------------------------------------------------------
+// Pay Notes (public/paynotes.js)
+// ---------------------------------------------------------------------------
+
+const payNotes = mountPayNotes({
+  api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
+  openModal, closeModal, downloadFile, STAGE_LABEL, STAGE_ROLE, signsAsSelf, debounce, truncate,
+  refreshInboxCount,
+});
 
 // ---------------------------------------------------------------------------
 // Boot
