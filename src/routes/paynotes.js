@@ -141,11 +141,12 @@ async function saveLines(payNoteId, lines) {
     `UPDATE pay_notes
         SET bill_total = $2, gst_total = $3, freight_total = $4, tds_total = $5, gst_on_hold_total = $6,
             gross_total = $7, advance_adjusted = $8, amount_payable = $9,
-            ld_days_late = $10, ld_rate = $11, ld_base = $12, ld_assessed = $13, ld_amount = $14, updated_at = now()
+            ld_days_late = $10, ld_rate = $11, ld_base = $12, ld_assessed = $13, ld_amount = $14,
+            purchase_value = CASE WHEN kind = 'gst_release' THEN 0 ELSE $15::numeric END, updated_at = now()
       WHERE id = $1`,
     [payNoteId, totals.bill_total, totals.gst_total, totals.freight_total, totals.tds_total,
       totals.gst_on_hold_total, totals.gross_total, totals.advance_adjusted, totals.amount_payable,
-      ld?.days_late ?? null, ld ? ld.rate : null, ld ? ld.base : null, ld ? ld.amount : 0, totals.ld_amount],
+      ld?.days_late ?? null, ld ? ld.rate : null, ld ? ld.base : null, ld ? ld.amount : 0, totals.ld_amount, totals.purchase_value],
   );
   return totals;
 }

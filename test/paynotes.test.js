@@ -35,7 +35,10 @@ test('Harbour Oil HSD sheet: 194Q TDS on a set base, advance adjusted → ₹13,
 test('Harbour Oil again, all automatic: 194Q base from the year\'s purchases, final payment clears the advance', () => {
   const hsd = { description: 'HSD', tds_section: '194Q', quantity: 20000, rate: 97.83, gst_rate: 0, tds_rate: 0.1 };
   const { lines, totals } = computePayNote([hsd], {
-    tds194q: { prior: 3913400 }, // ₹50 lakh − ₹39,13,400 leaves ₹10,86,600 under the threshold
+    // ₹39,13,400 of invoices plus the ₹6 lakh advance, counted when it was raised.
+    // The advance covers ₹6 lakh of this bill; the other ₹13,56,600 is new and
+    // ₹8,70,000 of it lies above the ₹50 lakh threshold.
+    tds194q: { prior: 4513400 },
     advance: { applies: true, override: null, unadjusted: 600000, raised: 600000, approvedBill: 3000000, final: true },
   });
   assert.equal(lines[0].tds_base, 870000);
@@ -67,6 +70,47 @@ test('194Q: purchases below ₹50 lakh bear no TDS; freight uses up the threshol
   assert.equal(held.net_payable, 1099400);
   // Other sections ignore the threshold.
   assert.equal(computePayNote([{ ...steel, tds_section: '194C', tds_rate: 2 }], { tds194q: { prior: 0 } }).totals.tds_total, 22000);
+});
+
+test('194Q with an advance: counted once, when raised; the invoice taxes only what the advance did not cover', () => {
+  // ₹40 lakh bought earlier this year. A ₹30 lakh advance takes the last ₹10 lakh of the threshold.
+  const advance = computePayNote(
+    [{ description: 'Advance', quantity: 1, rate: 3000000, gst_rate: 0, tds_section: '194Q', tds_rate: 0.1 }],
+    { tds194q: { prior: 4000000 }, isAdvance: true },
+  ).totals;
+  assert.equal(advance.tds_total, 2000); // 0.1% of the ₹20 lakh above the threshold
+  assert.equal(advance.purchase_value, 3000000);
+  assert.equal(advance.amount_payable, 2998000);
+
+  // The final invoice of ₹50 lakh adjusts that advance. Its prior now includes it (₹70 lakh).
+  const invoice = computePayNote(
+    [{ description: 'Steel', quantity: 1, rate: 5000000, gst_rate: 18, tds_section: '194Q', tds_rate: 0.1 }],
+    {
+      tds194q: { prior: 7000000 },
+      advance: { applies: true, unadjusted: 2998000, raised: 2998000, raisedValue: 3000000, approvedBill: 5000000, final: true },
+    },
+  ).totals;
+  assert.equal(invoice.tds_194q.covered_by_advance, 3000000);
+  assert.equal(invoice.tds_total, 2000); // only the ₹20 lakh the advance did not pay for
+  assert.equal(invoice.purchase_value, 2000000);
+  assert.equal(invoice.advance_adjusted, 2998000);
+
+  // Same order, all under the threshold: no TDS anywhere.
+  const small = computePayNote(
+    [{ description: 'Steel', quantity: 1, rate: 500000, gst_rate: 18, tds_section: '194Q', tds_rate: 0.1 }],
+    { tds194q: { prior: 300000 }, advance: { applies: true, unadjusted: 300000, raised: 300000, raisedValue: 300000, approvedBill: 500000, final: true } },
+  ).totals;
+  assert.equal(small.tds_total, 0);
+  assert.equal(small.purchase_value, 200000);
+});
+
+test('drafting a 194Q advance leaves TDS to the threshold; other sections keep the schedule figure', () => {
+  const milestone = { id: 1, milestone: 'Advance', percent: 30, grossAmount: 300000, tdsAmount: 300 };
+  const q = draftLines({ deductions: { tds: { applicable: true, rate: 0.1, section: '194Q' } } }, { kind: 'milestone', milestone, isAdvance: true })[0];
+  assert.equal(q.tds_section, '194Q');
+  assert.equal(q.tds_base_override, undefined);
+  const c = draftLines({ deductions: { tds: { applicable: true, rate: 2, section: '194C' } } }, { kind: 'milestone', milestone, isAdvance: true })[0];
+  assert.equal(c.tds_base_override, 15000);
 });
 
 test('GST on hold: a ticked line holds all its GST, a typed amount holds part, unticked holds none', () => {

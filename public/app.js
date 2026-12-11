@@ -2214,7 +2214,7 @@ function scheduleTab(note) {
         </tr></thead>
         <tbody id="milestones-body">
           ${schedule.rows.map((m, index) => milestoneRow(m, index, locked,
-            index === schedule.rows.length - 1, note.deductions.tds.applicable || note.deductions.tcs.applicable)).join('')}
+            note.deductions.tds.applicable || note.deductions.tcs.applicable)).join('')}
         </tbody>
         <tfoot>
           <tr><td colspan="8" class="right">Gross scheduled</td>
@@ -2238,7 +2238,7 @@ function scheduleTab(note) {
     ${schedule.warnings.map(esc).join(' ')}</div>` : ''}</div>`;
 }
 
-function milestoneRow(m, index, locked, isFinalSettlement = false, hasDeductions = false) {
+function milestoneRow(m, index, locked, hasDeductions = false) {
   const attrs = locked ? 'disabled' : '';
   const percentAttrs = locked || m.basis === 'balance_gst' ? 'disabled' : '';
   return `<tr data-milestone>
@@ -2256,9 +2256,9 @@ function milestoneRow(m, index, locked, isFinalSettlement = false, hasDeductions
     <td class="shrink"><input name="fixed_amount" type="number" step="0.01" style="width:100px" value="${m.fixed_amount ?? ''}" ${attrs}></td>
     <td class="shrink center"><input name="is_retention" type="checkbox" ${m.is_retention ? 'checked' : ''} ${attrs}></td>
     <td class="num shrink"><span data-milestone-amount>${money(m.amount)}</span>
-      <small class="muted" data-milestone-tax>${isFinalSettlement
+      <small class="muted" data-milestone-tax>${hasDeductions
         ? `Gross ${money(m.grossAmount ?? m.amount)} · TDS −${money(m.tdsAmount || 0)} · TCS +${money(m.tcsAmount || 0)}`
-        : `Gross ${money(m.grossAmount ?? m.amount)}${hasDeductions ? ' · TDS/TCS at final payment' : ''}`}</small></td>
+        : `Gross ${money(m.grossAmount ?? m.amount)}`}</small></td>
     <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-milestone>✕</button>'}</td>
   </tr>`;
 }
@@ -2296,9 +2296,10 @@ WIRE.schedule = (note) => {
       allocatedTcs = cumulativeTcs;
       const amount = Math.round((gross[index] - tds + tcs) * 100) / 100;
       tr.querySelector('[data-milestone-amount]').textContent = money(amount);
-      tr.querySelector('[data-milestone-tax]').textContent = finalSettlement
+      // TDS and TCS are spread over the milestones in proportion, as the server does.
+      tr.querySelector('[data-milestone-tax]').textContent = hasDeductions
         ? `Gross ${money(gross[index])} · TDS −${money(tds)} · TCS +${money(tcs)}`
-        : `Gross ${money(gross[index])}${hasDeductions ? ' · TDS/TCS at final payment' : ''}`;
+        : `Gross ${money(gross[index])}`;
       scheduled += amount;
     });
     scheduled = Math.round(scheduled * 100) / 100;
