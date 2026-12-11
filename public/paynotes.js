@@ -10,6 +10,7 @@ export function mountPayNotes(ctx) {
   const {
     api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
     openModal, closeModal, downloadFile, STAGE_LABEL, STAGE_ROLE, signsAsSelf, debounce, truncate,
+    pdfPane, wirePdfPane,
   } = ctx;
 
   const PN_STATUS = {
@@ -394,7 +395,10 @@ export function mountPayNotes(ctx) {
       && STAGE_ROLE[s.step_type] === state.user.role && (s.assignee_id == null || isMe(s.assignee_id)));
   };
 
-  async function renderPayNote(id) {
+  /** Which view of each Pay Note was last shown, so a refresh after a decision stays put. */
+  const shownView = new Map();
+
+  async function renderPayNote(id, requestedView) {
     loading();
     const { pay_note: pn } = await api.get(`/paynotes/${id}`);
     const preparerEdits = ['draft', 'on_hold', 'rejected'].includes(pn.status) && (isAdmin() || isMe(pn.prepared_by));
@@ -402,6 +406,11 @@ export function mountPayNotes(ctx) {
       || (isAdmin() && ['pending_check', 'pending_verify', 'pending_approval', 'draft', 'on_hold'].includes(pn.status));
     const myTurn = openStep(pn, STAGES);
     const canPay = ['accounts', 'admin'].includes(state.user.role) && pn.status === 'pending_payment';
+
+    // Reviewers sign off the printed Pay Note, so anyone but its preparer opens on it.
+    const pnView = ['document', 'detail'].includes(requestedView) ? requestedView
+      : shownView.get(pn.id) || (isMe(pn.prepared_by) ? 'detail' : 'document');
+    shownView.set(pn.id, pnView);
 
     view().innerHTML = `
       <div class="toolbar">
@@ -415,7 +424,56 @@ export function mountPayNotes(ctx) {
       </div>
       <p><b>${esc(pn.note.vendor_name || '—')}</b> · ${esc(pn.note.subject || '')} · ${esc(pn.milestone_snapshot?.milestone || '')}</p>
 
-      ${readinessBlock(pn, preparerEdits)}
+      ${readinessBlock(pn, preparerEdits, pnView === 'document')}
+
+      <div class="tabs">
+        <button class="tab ${pnView === 'document' ? 'active' : ''}" data-pn-view="document">Document</button>
+        <button class="tab ${pnView === 'detail' ? 'active' : ''}" data-pn-view="detail">Working detail</button>
+      </div>
+
+      ${pnView === 'document' ? documentView(pn, preparerEdits, myTurn, accountsEdits, canPay) : detailView(pn, preparerEdits, accountsEdits, myTurn, canPay)}`;
+
+    el('back-note').addEventListener('click', () => go(`#paynotes/${pn.note_id}`));
+    el('download-pn').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/paynotes/${pn.id}/document`, `Pay-Note-${pn.id}.pdf`));
+    view().querySelectorAll('[data-pn-view]').forEach((button) => {
+      button.addEventListener('click', () => go(`#paynote/${pn.id}/${button.dataset.pnView}`));
+    });
+
+    if (pnView === 'document') {
+      wirePdfPane();
+      wireWorkflow(pn);
+      return;
+    }
+    wireDetails(pn);
+    wireLines(pn, preparerEdits, accountsEdits);
+    wireFiles(pn);
+    wireAccounts(pn);
+    wireWorkflow(pn);
+    wirePayments(pn);
+    wireOriginalInvoice(pn);
+  }
+
+  /**
+   * The Pay Note as it will be printed, with the decision and the note's
+   * ledger beside it. Work that has to be done on the form is linked from here.
+   */
+  function documentView(pn, preparerEdits, myTurn, accountsEdits, canPay) {
+    const toDetail = (text) => `<div class="notice info">${text} <a href="#paynote/${pn.id}/detail">Open Working detail →</a></div>`;
+    return `
+      <div class="doc-review">
+        ${pdfPane(`/api/paynotes/${pn.id}/document?inline=1`, 'Pay Note')}
+        <aside class="doc-review-side">
+          ${accountsEdits && state.user.role === 'accounts' ? toDetail('Verify the lines, TDS and the invoice on the form before approving.') : ''}
+          ${canPay ? toDetail('This Pay Note is approved. Record the payment on the form.') : ''}
+          ${workflowCard(pn, preparerEdits, myTurn)}
+          ${ledgerCard(pn)}
+        </aside>
+      </div>`;
+  }
+
+  /** Everything the Pay Note is built from: the page as the preparer and Accounts work on it. */
+  function detailView(pn, preparerEdits, accountsEdits, myTurn, canPay) {
+    return `
       ${detailsCard(pn, preparerEdits)}
       ${linesCard(pn, preparerEdits, accountsEdits)}
       ${filesCard(pn)}
@@ -426,21 +484,11 @@ export function mountPayNotes(ctx) {
       </div>
       ${['pending_payment', 'paid'].includes(pn.status) ? paymentCard(pn, canPay) : ''}
       ${originalInvoiceCard(pn)}`;
-
-    el('back-note').addEventListener('click', () => go(`#paynotes/${pn.note_id}`));
-    el('download-pn').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/paynotes/${pn.id}/document`, `Pay-Note-${pn.id}.pdf`));
-    wireDetails(pn);
-    wireLines(pn, preparerEdits, accountsEdits);
-    wireFiles(pn);
-    wireAccounts(pn);
-    wireWorkflow(pn);
-    wirePayments(pn);
-    wireOriginalInvoice(pn);
   }
 
   const refresh = (id) => renderPayNote(id);
 
-  function readinessBlock(pn, preparerEdits) {
+  function readinessBlock(pn, preparerEdits, folded = false) {
     const parts = [];
     if (pn.edit_request_pending) {
       parts.push(`<div class="notice warn"><strong>Edits requested by ${esc(pn.edit_request.requested_by_name)} on ${fmtDateTime(pn.edit_request.requested_at)}</strong><p>${esc(pn.edit_request.request_text)}</p></div>`);
@@ -449,7 +497,12 @@ export function mountPayNotes(ctx) {
     if (preparerEdits && pn.readiness.blocking.length) {
       parts.push(`<div class="notice warn"><strong>Before submitting</strong><ul>${pn.readiness.blocking.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>`);
     }
-    if (pn.readiness.advisory.length && !['paid', 'cancelled'].includes(pn.status)) {
+    const advisory = pn.readiness.advisory;
+    if (folded && advisory.length && !['paid', 'cancelled'].includes(pn.status)) {
+      // Kept to one line above the preview: reviewers can still open the list.
+      parts.push(`<details class="notice amber advisory-fold"><summary><strong>${advisory.length} point${advisory.length === 1 ? '' : 's'} flagged while preparing</strong> — show</summary>
+        <ul>${advisory.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></details>`);
+    } else if (advisory.length && !['paid', 'cancelled'].includes(pn.status)) {
       parts.push(`<div class="notice amber"><ul>${pn.readiness.advisory.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>`);
     }
     return parts.join('');

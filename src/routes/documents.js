@@ -25,11 +25,14 @@ router.get('/notes/:id/document', wrap(async (req, res) => {
 
   const buffer = await generateApprovalNotePdf(note);
   const filename = documentFilename(note, 'pdf');
+  // ?inline=1 is the on-screen preview reviewers open the note on; without it
+  // the PDF downloads as before.
+  const inline = req.query.inline === '1';
 
-  await audit(req, { noteId: note.id, action: 'document_generated', entity: 'note', entityId: note.id });
+  await audit(req, { noteId: note.id, action: inline ? 'document_viewed' : 'document_generated', entity: 'note', entityId: note.id });
 
   res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${filename}"`);
   res.setHeader('Content-Length', buffer.length);
   res.send(buffer);
 }));
@@ -39,9 +42,10 @@ router.get('/paynotes/:id/document', wrap(async (req, res) => {
   const payNote = await loadPayNote(Number(req.params.id));
   if (!payNote) throw httpError(404, 'There is no Pay Note with that id.');
   const buffer = await generatePayNotePdf(payNote);
-  await audit(req, { noteId: payNote.note_id, action: 'pay_note_document_generated', entity: 'pay_note', entityId: payNote.id });
+  const inline = req.query.inline === '1';
+  await audit(req, { noteId: payNote.note_id, action: inline ? 'pay_note_document_viewed' : 'pay_note_document_generated', entity: 'pay_note', entityId: payNote.id });
   res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `attachment; filename="${payNoteFilename(payNote)}"`);
+  res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="${payNoteFilename(payNote)}"`);
   res.setHeader('Content-Length', buffer.length);
   res.send(buffer);
 }));

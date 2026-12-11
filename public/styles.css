@@ -339,6 +339,32 @@ table.data .shrink { width: 1%; white-space: nowrap; }
 .doc-preview img { display: block; max-height: 620px; object-fit: contain; }
 .doc-preview .no-file { padding: 50px 20px; color: #94a3b4; text-align: center; }
 
+/* Reviewers open a note on its printed form, with the decision beside it. */
+main.doc-wide { max-width: none; }
+.doc-review { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+.doc-review-pdf { overflow: hidden; }
+.doc-review-bar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.doc-review-bar .spacer { margin-left: auto; }
+.doc-review-frame-wrap { position: relative; }
+/* Scrolled to, the document fills the screen below the top bar. */
+.doc-review-pdf iframe { display: block; width: 100%; height: calc(100vh - 110px); min-height: 640px; border: 0; background: #fff; }
+.doc-review-pdf.expanded { position: fixed; inset: 0; z-index: 200; border-radius: 0; margin: 0; }
+.doc-review-pdf.expanded iframe { height: calc(100vh - 44px); min-height: 0; }
+body.doc-expanded { overflow: hidden; }
+.doc-review-loading {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 20px; background: #fff; color: var(--muted); text-align: center;
+}
+.doc-review-side { position: sticky; top: 72px; display: flex; flex-direction: column; gap: 16px; }
+.advisory-fold summary { cursor: pointer; }
+.advisory-fold summary strong { display: inline; margin: 0; }
+.advisory-fold ul { margin-bottom: 0; }
+@media (max-width: 1100px) {
+  .doc-review { grid-template-columns: 1fr; }
+  .doc-review-side { position: static; order: -1; }
+  .doc-review-pdf iframe { height: 85vh; min-height: 420px; }
+}
+
 .confidence-bar { height: 5px; background: var(--line-2); border-radius: 3px; overflow: hidden; }
 .confidence-bar i { display: block; height: 100%; border-radius: 3px; }
 .confidence-bar i.low { background: var(--warn); }
@@ -741,3 +767,36 @@ ul.checklist { list-style: none; padding: 0; margin: 0 0 12px; }
 ul.checklist li { padding: 3px 0; }
 ul.checklist li.ok { color: var(--good, #1f7a3a); }
 ul.checklist li.todo { color: #8a5a00; font-weight: 600; }
+
+/* Dashboard ---------------------------------------------------------------- */
+.kpi-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.kpi {
+  background: var(--paper); border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: var(--shadow); padding: 14px 16px;
+}
+.kpi-label { font-size: 12.5px; color: var(--muted); }
+/* Proportional figures at display size; tabular only in table columns. */
+.kpi-value { font-size: 28px; font-weight: 600; line-height: 1.2; margin: 4px 0 2px; color: var(--ink); }
+.kpi-note { font-size: 12px; color: var(--muted); }
+.kpi-accent .kpi-value { color: var(--navy); }
+.kpi-good .kpi-value { color: var(--good); }
+.kpi-warn .kpi-value { color: var(--warn); }
+.dash-grid { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
+.dash-kind { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; }
+.dash-empty { margin: 0; padding: 22px 16px; color: var(--muted); }
+.age { color: var(--ink-2, var(--ink)); }
+.dash-filters { display: flex; gap: 4px; flex-wrap: wrap; }
+.dash-filter {
+  border: 1px solid var(--line); background: var(--paper); color: var(--ink);
+  border-radius: 999px; padding: 4px 11px; font-size: 12.5px; cursor: pointer;
+}
+.dash-filter .count { color: var(--muted); margin-left: 2px; }
+.dash-filter.active { background: var(--navy); border-color: var(--navy); color: #fff; }
+.dash-filter.active .count { color: #c9d6ec; }
+@media (max-width: 1100px) {
+  .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dash-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 480px) {
+  .kpi-row { grid-template-columns: 1fr; }
+}
