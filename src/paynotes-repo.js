@@ -1,7 +1,7 @@
 // Reading Pay Notes, and deciding whether one is ready to move on.
 
 import { one, many } from './db.js';
-import { loadNote, effectiveGstRate } from './notes-repo.js';
+import { loadNote, effectiveGstRate, lineAmount } from './notes-repo.js';
 import { num, round2 } from './domain.js';
 import {
   computePayNote, paymentLedger, paymentStatus, varianceReasons, TOLERANCE,
@@ -123,7 +123,8 @@ export async function loadPayNote(id) {
 
   const [items, payments, steps, comments, editRequests, files, note, siblings] = await Promise.all([
     many('SELECT * FROM pay_note_items WHERE pay_note_id = $1 ORDER BY line_no, id', [id]),
-    many('SELECT *, paid_on::text AS paid_on FROM pay_note_payments WHERE pay_note_id = $1 ORDER BY paid_on, id', [id]),
+    many('SELECT pp.*, pp.paid_on::text AS paid_on_text FROM pay_note_payments pp WHERE pp.pay_note_id = $1 ORDER BY pp.paid_on, pp.id', [id])
+      .then((rows) => rows.map(({ paid_on_text: paidOn, ...row }) => ({ ...row, paid_on: paidOn }))),
     many('SELECT * FROM pay_note_steps WHERE pay_note_id = $1 ORDER BY step_order, id', [id]),
     many('SELECT * FROM pay_note_comment_history WHERE pay_note_id = $1 ORDER BY created_at, id', [id]),
     many('SELECT * FROM pay_note_edit_requests WHERE pay_note_id = $1 ORDER BY requested_at, id', [id]),
@@ -287,7 +288,11 @@ export function draftLines(note, { kind, milestone = null, isAdvance = false, le
       rate: gross,
       bill_amount: gross,
       gst_rate: 0,
-      tds_rate: gross > 0 ? Math.round((tds / gross) * 100 * 1000) / 1000 : 0,
+      // The note's own TDS rate, on this milestone's share of the taxable
+      // value, so the line reproduces the schedule to the paisa.
+      tds_section: tds > 0 ? note.deductions?.tds?.section || null : null,
+      tds_rate: tds > 0 ? tdsRate : 0,
+      tds_base: tds > 0 && tdsRate > 0 ? round2((tds * 100) / tdsRate) : null,
     }];
   }
 
@@ -297,6 +302,8 @@ export function draftLines(note, { kind, milestone = null, isAdvance = false, le
     quantity: num(item.quantity, 1),
     unit: item.unit,
     rate: num(item.rate),
+    // The approved taxable value of the line, as the approval note priced it.
+    bill_amount: round2(lineAmount(item) - num(item.discount_amount)),
     gst_rate: effectiveGstRate(item),
     tds_section: note.deductions?.tds?.applicable ? note.deductions.tds.section : null,
     tds_rate: tdsRate,
