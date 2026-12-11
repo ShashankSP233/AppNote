@@ -536,6 +536,11 @@ ALTER TABLE workflow_steps ADD CONSTRAINT workflow_steps_step_type_check
   CHECK (step_type IN ('check','accounts','verify','approve','approve_md','approve_chairman'));
 
 CREATE INDEX IF NOT EXISTS idx_steps_note ON workflow_steps(note_id, step_order);
+
+-- An administrator can approve every remaining step at once. The step keeps
+-- its assignee; these record who actually signed in their place.
+ALTER TABLE workflow_steps ADD COLUMN IF NOT EXISTS override_by INTEGER REFERENCES users(id);
+ALTER TABLE workflow_steps ADD COLUMN IF NOT EXISTS override_by_name TEXT;
 CREATE INDEX IF NOT EXISTS idx_steps_assignee ON workflow_steps(assignee_id)
   WHERE decision = 'pending';
 

@@ -2422,6 +2422,7 @@ function workflowTab(note) {
               <b>${esc(STAGE_LABEL[step.step_type] || step.step_type)}</b>
               — ${esc(step.step_type === 'accounts' && note.accounts?.workflow_reviewer_name
                 ? note.accounts.workflow_reviewer_name : step.assignee_name || 'anyone holding the role')}
+              ${step.override_by_name ? `<span class="badge hold" title="Approved by an administrator in place of the assignee">admin override · ${esc(step.override_by_name)}</span>` : ''}
               ${note.edit_request_pending && step.decision === 'pending'
                 ? '<span class="badge hold">awaiting edits</span>'
                 : step.decision !== 'pending'
@@ -2479,6 +2480,12 @@ function workflowTab(note) {
             : note.status === 'draft' ? 'This note is still being prepared.'
             : `This note is at the ${esc(note.status === 'pending_check' ? 'Checker and Accounts' : STAGE_LABEL[currentStage] || note.status)} stage. There is nothing for you to do on it.`}</p>` : ''}
 
+        ${state.user.role === 'admin' && ['pending_check', 'pending_verify', 'pending_approval', 'on_hold'].includes(note.status) && !note.edit_request_pending ? `
+          <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px">
+            <button class="btn wide" id="admin-approve-all">Approve on behalf of everyone remaining (admin)</button>
+            <p class="muted" style="margin-top:6px">Marks every open step approved and completes the note. Each of those signatures shows your name as an admin override.</p>
+          </div>` : ''}
+
         ${['on_hold', 'rejected'].includes(note.status) && !note.edit_request_pending && (state.user.role === 'admin' || note.prepared_by === state.user.id)
           ? '<button class="btn wide" id="resume-note" style="margin-top:9px">Put it back into the flow</button>' : ''}
       </div>
@@ -2487,6 +2494,32 @@ function workflowTab(note) {
 }
 
 WIRE.workflow = (note) => {
+  el('admin-approve-all')?.addEventListener('click', () => {
+    const remaining = note.steps.filter((step) => ['pending', 'on_hold'].includes(step.decision));
+    openModal('Approve on behalf of everyone remaining', `
+      <form id="admin-approve-form">
+        <p>This approves the note in place of:</p>
+        <ul>${remaining.map((step) => `<li>${esc(STAGE_LABEL[step.step_type] || step.step_type)} — ${esc(step.assignee_name || 'anyone holding the role')}</li>`).join('')}</ul>
+        <p class="muted">Their signatures will show <b>${esc(state.user.full_name)}</b> as an admin override, and the note moves straight to payment.</p>
+        <div class="field"><span>Reason (recorded in the history)</span>
+          <textarea name="comments" rows="2" placeholder="For example: approved in the meeting of 11 December; signatures taken on paper."></textarea></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button class="btn" type="button" id="admin-approve-cancel">Cancel</button>
+          <button class="btn good" type="submit">Approve for everyone</button>
+        </div>
+      </form>`);
+    el('admin-approve-cancel').addEventListener('click', closeModal);
+    el('admin-approve-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        await api.post(`/notes/${note.id}/admin-approve-all`, { comments: event.target.comments.value });
+        closeModal();
+        toast('Approved on behalf of everyone remaining.', 'good');
+        await reload();
+      } catch (error) { showError(error); }
+    });
+  });
+
   el('submit-note')?.addEventListener('click', () => {
     if (note.edit_request_pending) {
       api.post(`/notes/${note.id}/submit`, {}).then(async () => {
