@@ -13,6 +13,7 @@
     "db:init": "node src/db-init.js",
     "db:seed": "node src/db-init.js --demo",
     "db:reset": "node src/db-init.js --reset --demo",
+    "db:reset-notes": "node src/db-reset-notes.js",
     "db:check-sources": "node src/db-check-sources.js",
     "extraction:learn": "node src/run-extraction-learning.js",
     "extraction:report": "node src/report-extraction-learning.js",
