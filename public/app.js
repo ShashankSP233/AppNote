@@ -2034,6 +2034,11 @@ function accountsTab(note) {
             <div class="field"><span>Base ₹</span><input type="number" step="0.01" name="tcs_base" value="${accounts.tcs_base ?? note.totals.grandTotal}"></div>
           </div>
           <div class="field"><span>Remark</span><input name="tcs_remark" value="${esc(accounts.tcs_remark || '')}"></div>
+          <label style="display:block;margin:14px 0 8px">
+            <input type="checkbox" name="gst_hold" ${accounts.gst_hold ? 'checked' : ''}> Hold GST (₹${money(note.totals.gstTotal)}) until it is released</label>
+          <div class="field"><span>Why GST is held / when it is released</span>
+            <input name="gst_hold_remark" value="${esc(accounts.gst_hold_remark || '')}" placeholder="For example: released once the invoice reflects in GSTR-2B"></div>
+          <p class="muted" style="margin-top:-4px">Pay Notes for this note start with GST held on every invoice line; the preparer or Accounts can change it line by line there.</p>
           <div class="field"><span>Accounts remarks (printed on the note)</span>
             <textarea name="remarks">${esc(accounts.remarks || '')}</textarea></div>
           ${canEdit ? `<button class="btn primary" type="submit">${isPreparer ? 'Save prepared Accounts details' : 'Save'}</button>` : ''}
@@ -2043,6 +2048,7 @@ function accountsTab(note) {
         <div class="figure"><div class="label">Grand total</div><div class="value small">${money(deductions.grandTotal, 0)}</div></div>
         ${deductions.tds.applicable ? `<div class="figure warn"><div class="label">Less TDS</div><div class="value small">${money(deductions.tds.amount)}</div></div>` : ''}
         ${deductions.tcs.applicable ? `<div class="figure"><div class="label">Add TCS</div><div class="value small">${money(deductions.tcs.amount)}</div></div>` : ''}
+        ${accounts.gst_hold ? `<div class="figure warn"><div class="label">GST on hold</div><div class="value small">${money(note.totals.gstTotal)}</div></div>` : ''}
         <div class="figure good"><div class="label">Net payable</div><div class="value">${money(deductions.netPayable, 0)}</div></div>
       </div>
     </div>
@@ -2165,6 +2171,7 @@ WIRE.accounts = (note) => {
       ...deduction,
       tds_applicable: event.target.tds_applicable.checked,
       tcs_applicable: event.target.tcs_applicable.checked,
+      gst_hold: event.target.gst_hold.checked,
       gst_number_checked: Boolean(checks.gst_number_checked),
       pan_number_checked: Boolean(checks.pan_number_checked),
       bank_details_checked: Boolean(checks.bank_details_checked),

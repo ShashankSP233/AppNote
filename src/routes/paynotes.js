@@ -122,9 +122,9 @@ async function saveLines(payNoteId, lines) {
           tds_section, tds_base_override, tds_base, tds_rate, tds_amount,
           freight_amount, freight_gst_rate_override, freight_gst_rate, freight_gst,
           freight_tds_rate_override, freight_tds_rate, freight_tds,
-          gst_on_hold, gross_amount, net_payable, remarks)
+          gst_on_hold, gross_amount, net_payable, remarks, hold_gst, gst_on_hold_override)
        VALUES (COALESCE($31::int, nextval(pg_get_serial_sequence('pay_note_items', 'id'))),
-               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30)`,
+               $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$32,$33)`,
       [payNoteId, index + 1, line.source_note_item_id || null, line.description, line.invoice_no || null,
         line.invoice_date || null, line.quantity, line.unit || null, line.rate, line.discount_pct, line.bill_override,
         line.bill_amount, line.gst_rate, line.gst_amount,
@@ -132,7 +132,8 @@ async function saveLines(payNoteId, lines) {
         line.freight_amount, line.freight_gst_rate_override, line.freight_gst_rate, line.freight_gst,
         line.freight_tds_rate_override, line.freight_tds_rate, line.freight_tds,
         line.gst_on_hold, line.gross_amount, line.net_payable, line.remarks || null,
-        own.delete(Number(line.id)) ? Number(line.id) : null], // each id once
+        own.delete(Number(line.id)) ? Number(line.id) : null, // each id once
+        line.hold_gst, line.gst_on_hold_override],
     );
   }
   const ld = totals.ld;
@@ -211,7 +212,8 @@ const LINE_FIELDS = (line) => ({
   freight_amount: line.freight_amount,
   freight_gst_rate_override: overrideOf(line.freight_gst_rate_override),
   freight_tds_rate_override: overrideOf(line.freight_tds_rate_override),
-  gst_on_hold: line.gst_on_hold,
+  hold_gst: line.hold_gst === true || line.hold_gst === 'true',
+  gst_on_hold_override: overrideOf(line.gst_on_hold_override),
   remarks: text(line.remarks, 1000),
 });
 
@@ -444,7 +446,8 @@ router.put('/:id/accounts', wrap(async (req, res) => {
       tds_rate: change.tds_rate ?? line.tds_rate,
       freight_gst_rate_override: change.freight_gst_rate_override !== undefined ? overrideOf(change.freight_gst_rate_override) : line.freight_gst_rate_override,
       freight_tds_rate_override: change.freight_tds_rate_override !== undefined ? overrideOf(change.freight_tds_rate_override) : line.freight_tds_rate_override,
-      gst_on_hold: change.gst_on_hold ?? line.gst_on_hold,
+      hold_gst: change.hold_gst !== undefined ? (change.hold_gst === true || change.hold_gst === 'true') : line.hold_gst,
+      gst_on_hold_override: change.gst_on_hold_override !== undefined ? overrideOf(change.gst_on_hold_override) : line.gst_on_hold_override,
     };
   });
 

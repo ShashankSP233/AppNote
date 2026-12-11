@@ -856,6 +856,13 @@ ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_confirmed_at TIMESTAMPTZ;
 ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_confirmed_by INTEGER REFERENCES users(id);
 ALTER TABLE pay_notes ADD COLUMN IF NOT EXISTS ld_confirmed_name TEXT;
 
+-- GST on hold: chosen on the approval note (preparer or Accounts) and per
+-- line on each Pay Note. A held line holds all its GST unless an amount is typed.
+ALTER TABLE accounts_review ADD COLUMN IF NOT EXISTS gst_hold BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE accounts_review ADD COLUMN IF NOT EXISTS gst_hold_remark TEXT;
+ALTER TABLE pay_note_items ADD COLUMN IF NOT EXISTS hold_gst BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE pay_note_items ADD COLUMN IF NOT EXISTS gst_on_hold_override NUMERIC(16,2);
+
 -- How LD grows with the delay, and its ceiling.
 ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS ld_basis TEXT NOT NULL DEFAULT 'per_week';
 ALTER TABLE approval_notes ADD COLUMN IF NOT EXISTS ld_max_percentage NUMERIC(6,2);

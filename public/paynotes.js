@@ -584,14 +584,15 @@ export function mountPayNotes(ctx) {
   // Who may type in each column. Every automatic figure can be overridden by
   // the preparer while preparing, and by Accounts at its step.
   const PREPARER_FIELDS = ['description', 'invoice_no', 'invoice_date', 'quantity', 'unit', 'rate', 'discount_pct', 'bill_override',
-    'gst_rate', 'freight_amount', 'freight_gst_rate_override', 'tds_section', 'tds_rate', 'tds_base_override', 'freight_tds_rate_override', 'remarks'];
-  const ACCOUNTS_FIELDS = ['bill_override', 'gst_rate', 'freight_gst_rate_override', 'tds_section', 'tds_rate', 'tds_base_override', 'freight_tds_rate_override', 'gst_on_hold'];
+    'gst_rate', 'freight_amount', 'freight_gst_rate_override', 'tds_section', 'tds_rate', 'tds_base_override', 'freight_tds_rate_override', 'hold_gst', 'gst_on_hold_override', 'remarks'];
+  const ACCOUNTS_FIELDS = ['bill_override', 'gst_rate', 'freight_gst_rate_override', 'tds_section', 'tds_rate', 'tds_base_override', 'freight_tds_rate_override', 'hold_gst', 'gst_on_hold_override'];
   // Override box → the automatic figure shown in it when empty.
   const AUTO_OF = {
     bill_override: (l) => l.bill_auto,
     tds_base_override: (l) => l.tds_base_auto,
     freight_gst_rate_override: (l) => l.gst_rate,
     freight_tds_rate_override: (l) => l.tds_rate,
+    gst_on_hold_override: (l) => l.gst_on_hold_auto,
   };
 
   function linesCard(pn, preparerEdits, accountsEdits) {
@@ -609,7 +610,7 @@ export function mountPayNotes(ctx) {
     // it has moved on, show exactly what was saved.
     const priced = (preparerEdits || accountsEdits) && pn.pricing
       ? computePayNote(pn.items, pn.pricing.context).lines
-      : pn.items.map((l) => ({ ...l, bill_auto: l.bill_amount, tds_base_auto: l.tds_base, gst_rate: l.gst_rate, tds_rate: l.tds_rate }));
+      : pn.items.map((l) => ({ ...l, bill_auto: l.bill_amount, tds_base_auto: l.tds_base, gst_rate: l.gst_rate, tds_rate: l.tds_rate, gst_on_hold_auto: l.gst_on_hold }));
     const showFreight = pn.items.some((l) => n(l.freight_amount)) || preparerEdits;
     const showDiscount = pn.items.some((l) => n(l.discount_pct));
     return `<div class="card"><header><h2>Lines — as per actual purchase</h2><span class="spacer"></span>
@@ -619,7 +620,8 @@ export function mountPayNotes(ctx) {
         <thead><tr><th>#</th><th>Description</th><th>Invoice no.</th><th>Invoice date</th><th>Qty / days</th><th>Unit</th><th>Rate</th>
           ${showDiscount ? '<th>Disc. %</th>' : ''}<th>Bill amount</th><th>GST %</th>${showFreight ? '<th>Freight</th><th>Freight GST %</th>' : ''}
           <th class="right">Total payable<br><small class="muted">before TDS</small></th>
-          <th>TDS section</th><th>TDS %</th><th>TDS base</th>${showFreight ? '<th>Freight TDS %</th>' : ''}<th>GST on hold</th>
+          <th>TDS section</th><th>TDS %</th><th>TDS base</th>${showFreight ? '<th>Freight TDS %</th>' : ''}
+          <th title="Hold this line's GST back until a GST release Pay Note"><label style="white-space:nowrap"><input type="checkbox" id="hold-all" ${can('hold_gst') ? '' : 'disabled'} ${pn.items.length && pn.items.every((l) => l.hold_gst) ? 'checked' : ''}> Hold GST</label></th><th>GST on hold</th>
           <th class="right">Net payable</th><th></th></tr></thead>
         <tbody>${priced.map((line, index) => `<tr data-line="${line.id ?? ''}" data-source="${line.source_note_item_id ?? ''}">
           <td>${index + 1}</td>
@@ -638,7 +640,8 @@ export function mountPayNotes(ctx) {
           <td>${num(line, 'tds_rate', 60, '0.001')}</td>
           <td>${auto(line, 'tds_base_override', 105)}</td>
           ${showFreight ? `<td>${auto(line, 'freight_tds_rate_override', 60, '0.001')}</td>` : ''}
-          <td>${num(line, 'gst_on_hold', 85)}</td>
+          <td class="center"><input type="checkbox" name="hold_gst" ${line.hold_gst ? 'checked' : ''} ${can('hold_gst') ? '' : 'disabled'}></td>
+          <td>${auto(line, 'gst_on_hold_override', 95)}</td>
           <td class="num" data-net>${money(line.net_payable)}</td>
           <td>${preparerEdits ? '<button class="btn small ghost" data-remove-line>✕</button>' : ''}</td>
         </tr>`).join('')}</tbody>
@@ -646,7 +649,8 @@ export function mountPayNotes(ctx) {
           <tr><td colspan="99" class="right" id="pn-totals">${totalsText(pn)}</td></tr>
         </tfoot>
       </table></div>
-      ${preparerEdits || accountsEdits ? '<div class="card-body muted">Grey figures are worked out automatically: bill = qty × rate less the approved discount; freight takes the line’s GST and TDS rates; a 194Q TDS base counts only purchases above ₹50 lakh from this vendor this year (as recorded in Pay Notes). Type over any of them to correct it; clear the box to go back to automatic.</div>' : ''}
+      ${pn.note.gst_hold ? `<div class="card-body notice amber" style="margin:8px 12px">The approval note holds GST${pn.note.gst_hold_remark ? `: ${esc(pn.note.gst_hold_remark)}` : ''}. Invoice lines start with GST held; untick a line to pay its GST now.</div>` : ''}
+      ${preparerEdits || accountsEdits ? '<div class="card-body muted">Ticking Hold GST holds all of that line’s GST (and freight GST); type a smaller amount to hold only part. Grey figures are worked out automatically: bill = qty × rate less the approved discount; freight takes the line’s GST and TDS rates; a 194Q TDS base counts only purchases above ₹50 lakh from this vendor this year (as recorded in Pay Notes). Type over any of them to correct it; clear the box to go back to automatic.</div>' : ''}
       ${preparerEdits ? '<div class="card-body"><button class="btn primary" id="save-lines">Save lines</button></div>' : ''}
       ${accountsEdits && !preparerEdits ? `<div class="card-body" style="display:flex;gap:12px;align-items:end;flex-wrap:wrap">
         ${!pn.is_advance && pn.kind !== 'gst_release' ? `<label class="field" style="margin:0"><span>Advance adjusted (₹)</span>
@@ -671,7 +675,7 @@ export function mountPayNotes(ctx) {
 
   function readLine(tr) {
     const line = { id: tr.dataset.line ? Number(tr.dataset.line) : null, source_note_item_id: tr.dataset.source || null };
-    tr.querySelectorAll('input[name]').forEach((input) => { line[input.name] = input.value; });
+    tr.querySelectorAll('input[name]').forEach((input) => { line[input.name] = input.type === 'checkbox' ? input.checked : input.value; });
     return line;
   }
 
@@ -707,6 +711,12 @@ export function mountPayNotes(ctx) {
     const table = el('pn-lines');
     if (!table) return;
     table.addEventListener('input', () => recalcPayNote(pn));
+    table.addEventListener('change', (event) => {
+      if (event.target.id === 'hold-all') {
+        table.querySelectorAll('tbody [name=hold_gst]:not(:disabled)').forEach((box) => { box.checked = event.target.checked; });
+      }
+      recalcPayNote(pn);
+    });
     table.querySelectorAll('[data-remove-line]').forEach((button) => button.addEventListener('click', () => {
       button.closest('tr').remove();
       recalcPayNote(pn);
@@ -716,7 +726,7 @@ export function mountPayNotes(ctx) {
       const first = items[0] || {};
       items.push({
         description: 'New line', quantity: 1, rate: 0, gst_rate: 18, invoice_no: first.invoice_no || '', invoice_date: first.invoice_date || '',
-        tds_section: first.tds_section || '', tds_rate: first.tds_rate || 0,
+        tds_section: first.tds_section || '', tds_rate: first.tds_rate || 0, hold_gst: Boolean(pn.note.gst_hold),
       });
       try {
         await api.put(`/paynotes/${pn.id}/items`, { items });

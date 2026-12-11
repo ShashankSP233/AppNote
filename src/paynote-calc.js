@@ -9,6 +9,8 @@
 //                   only the part above the yearly ₹50 lakh threshold
 //   freight       = at actuals; its GST and TDS default to the line's rates
 //   total payable = bill + GST + freight + freight GST   (before any deduction)
+//   GST on hold   = all the line's GST (and freight GST) when the line is
+//                   marked to hold GST, unless a smaller amount is typed
 //   net payable   = total payable − TDS − freight TDS − GST on hold
 //
 // A Pay Note pays the sum of its lines' net payable, less the advance it
@@ -62,8 +64,12 @@ export function computeLine(line = {}, { autoTdsBase = null } = {}) {
   const freightTds = freightAmount ? percent(freightAmount, freightTdsRate) : 0;
 
   const grossAmount = round2(billAmount + gstAmount + freightAmount + freightGst);
-  // Never hold back more GST than the line actually carries.
-  const gstOnHold = Math.min(round2(Math.max(0, num(line.gst_on_hold, 0))), round2(gstAmount + freightGst));
+  // Held GST: all of it when the line is marked, or the amount typed; never
+  // more than the line actually carries.
+  const holdGst = line.hold_gst === true || line.hold_gst === 'true';
+  const gstHeldMax = round2(gstAmount + freightGst);
+  const holdOverride = given(line.gst_on_hold_override);
+  const gstOnHold = holdGst ? Math.min(round2(Math.max(0, holdOverride ?? gstHeldMax)), gstHeldMax) : 0;
   const netPayable = round2(grossAmount - tdsAmount - freightTds - gstOnHold);
 
   return {
@@ -88,6 +94,9 @@ export function computeLine(line = {}, { autoTdsBase = null } = {}) {
     freight_tds_rate_override: given(line.freight_tds_rate_override),
     freight_tds_rate: freightTdsRate,
     freight_tds: freightTds,
+    hold_gst: holdGst,
+    gst_on_hold_auto: holdGst ? gstHeldMax : 0,
+    gst_on_hold_override: holdOverride,
     gst_on_hold: gstOnHold,
     gross_amount: grossAmount, // the "total payable" before TDS and GST on hold
     net_payable: netPayable,

@@ -204,6 +204,8 @@ export function noteSummary(note) {
     tds: note.deductions?.tds || null,
     tcs: note.deductions?.tcs || null,
     delivery_terms: note.delivery_terms,
+    gst_hold: Boolean(note.accounts?.gst_hold),
+    gst_hold_remark: note.accounts?.gst_hold_remark || null,
     ld_applicable: Boolean(note.ld_applicable),
     ld_percentage: note.ld_percentage,
     ld_basis: note.ld_basis || 'per_week',
@@ -342,6 +344,8 @@ export function draftLines(note, { kind, milestone = null, isAdvance = false, le
       gst_rate: effectiveGstRate(item),
       tds_section: note.deductions?.tds?.applicable ? note.deductions.tds.section : null,
       tds_rate: tdsRate,
+      // The approval note decided whether GST is held until released.
+      hold_gst: Boolean(note.accounts?.gst_hold),
     };
   });
 }
