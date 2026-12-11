@@ -57,30 +57,31 @@ function describe(payNote) {
  */
 function columns(withFreight) {
   const cols = [
-    { key: 'sr', label: 'Sr. No.', width: 4, align: ALIGN.CENTER },
-    { key: 'description', label: 'Description', width: withFreight ? 14 : 18, align: ALIGN.LEFT },
-    { key: 'invoice_no', label: 'Invoice No.', width: withFreight ? 6 : 7, align: ALIGN.CENTER },
+    // Money columns are wide enough for an amount in crores on one line.
+    { key: 'sr', label: 'Sr. No.', width: 3, align: ALIGN.CENTER },
+    { key: 'description', label: 'Description', width: withFreight ? 11 : 14, align: ALIGN.LEFT },
+    { key: 'invoice_no', label: 'Invoice No.', width: withFreight ? 5 : 6, align: ALIGN.CENTER },
     { key: 'invoice_date', label: 'Date', width: 6, align: ALIGN.CENTER },
-    { key: 'quantity', label: 'Qty / Days', width: withFreight ? 4 : 5, align: ALIGN.CENTER },
-    { key: 'rate', label: 'Rate', width: 6, align: ALIGN.RIGHT },
-    { key: 'bill', label: 'Bill Amount (Rs.)', width: 7, align: ALIGN.RIGHT },
-    { key: 'gst', label: 'GST on Bill Amount', width: 6, align: ALIGN.RIGHT },
+    { key: 'quantity', label: 'Qty / Days', width: 4, align: ALIGN.CENTER },
+    { key: 'rate', label: 'Rate', width: 7, align: ALIGN.RIGHT },
+    { key: 'bill', label: 'Bill Amount (Rs.)', width: 8, align: ALIGN.RIGHT },
+    { key: 'gst', label: 'GST on Bill Amount', width: 7, align: ALIGN.RIGHT },
   ];
   if (withFreight) {
     cols.push(
-      { key: 'freight', label: 'Freight / Packing (At Actual)', width: 6, align: ALIGN.RIGHT },
-      { key: 'freight_gst', label: 'GST on Freight', width: 5, align: ALIGN.RIGHT },
+      { key: 'freight', label: 'Freight / Packing (At Actual)', width: 7, align: ALIGN.RIGHT },
+      { key: 'freight_gst', label: 'GST on Freight', width: 6, align: ALIGN.RIGHT },
     );
   }
   // What the vendor's bill comes to before anything is held back.
-  cols.push({ key: 'total', label: 'Total Payable (before TDS)', width: 7, align: ALIGN.RIGHT });
-  cols.push({ key: 'tds', label: 'Less TDS', width: 6, align: ALIGN.RIGHT });
-  if (withFreight) cols.push({ key: 'freight_tds', label: 'Less TDS on Freight', width: 5, align: ALIGN.RIGHT });
+  cols.push({ key: 'total', label: 'Total Payable (before TDS)', width: 8, align: ALIGN.RIGHT });
+  cols.push({ key: 'tds', label: 'Less TDS', width: 7, align: ALIGN.RIGHT });
+  if (withFreight) cols.push({ key: 'freight_tds', label: 'Less TDS on Freight', width: 6, align: ALIGN.RIGHT });
   cols.push(
     { key: 'hold', label: 'GST on Hold', width: 6, align: ALIGN.RIGHT },
-    { key: 'net', label: 'Net Payable', width: 7, align: ALIGN.RIGHT },
-    { key: 'paid', label: 'Amount Paid', width: 7, align: ALIGN.RIGHT },
-    { key: 'remarks', label: 'Remarks', width: withFreight ? 7 : 8, align: ALIGN.CENTER },
+    { key: 'net', label: 'Net Payable', width: 8, align: ALIGN.RIGHT },
+    { key: 'paid', label: 'Amount Paid', width: 8, align: ALIGN.RIGHT },
+    { key: 'remarks', label: 'Remarks', width: withFreight ? 6 : 7, align: ALIGN.CENTER },
   );
   return cols;
 }
@@ -171,11 +172,24 @@ function approvalRows(payNote, cols) {
   const tdsRate = tds?.applicable ? num(tds.rate) : 0;
   const rows = [bandRow(cols, 'As per Approval')];
   let bill = 0; let gst = 0; let tdsTotal = 0;
+  const taxableOf = (item) => round2((item.amount != null && item.amount !== '' ? num(item.amount) : num(item.quantity) * num(item.rate)) - num(item.discount_amount));
+  const taxables = payNote.approved_items.map(taxableOf);
+  const basic = round2(taxables.reduce((total, value) => total + value, 0));
+  // The TDS Accounts approved (its base may be only part of the bill, as for
+  // 194Q) spread over the lines by their share of the bill, so they add up.
+  const approvedTds = tds?.applicable && tds.amount != null ? num(tds.amount) : null;
+  let tdsRunningBill = 0; let tdsAllocated = 0;
   payNote.approved_items.forEach((item, index) => {
-    const taxable = round2((item.amount != null && item.amount !== '' ? num(item.amount) : num(item.quantity) * num(item.rate)) - num(item.discount_amount));
+    const taxable = taxables[index];
     const rate = item.tax_verified && item.verified_gst_rate != null ? num(item.verified_gst_rate) : num(item.gst_rate);
     const itemGst = round2(taxable * rate / 100);
-    const itemTds = round2(taxable * tdsRate / 100);
+    let itemTds = round2(taxable * tdsRate / 100);
+    if (approvedTds !== null) {
+      tdsRunningBill = round2(tdsRunningBill + taxable);
+      const cumulative = basic > 0 ? round2(approvedTds * tdsRunningBill / basic) : 0;
+      itemTds = round2(cumulative - tdsAllocated);
+      tdsAllocated = cumulative;
+    }
     bill += taxable; gst += itemGst; tdsTotal += itemTds;
     rows.push(makeRow(cols, {
       sr: String(index + 1),
@@ -201,7 +215,11 @@ function approvalRows(payNote, cols) {
   return rows;
 }
 
-function lineValues(line, index) {
+/**
+ * One line's cells. A payment slab (an advance, or a release of held GST) is
+ * an amount, not goods bought, so it has no quantity or rate.
+ */
+function lineValues(line, index, { slab = false } = {}) {
   const tdsLabel = num(line.tds_amount)
     ? [amount(line.tds_amount), `@${num(line.tds_rate)}%${line.tds_base != null ? ` on ${amount(line.tds_base)}` : ''}`]
     : '-';
@@ -210,8 +228,8 @@ function lineValues(line, index) {
     description: line.description,
     invoice_no: line.invoice_no || '',
     invoice_date: dotDate(line.invoice_date),
-    quantity: qty(line.quantity),
-    rate: amount(line.rate),
+    quantity: slab ? '-' : qty(line.quantity),
+    rate: slab ? '-' : amount(line.rate),
     bill: amount(line.bill_amount),
     gst: amount(line.gst_amount),
     total: amount(line.gross_amount),
@@ -256,7 +274,8 @@ function actualRows(payNote, cols) {
     }
 
     rows.push(makeRow(cols, { sr: letter, description: `${payNote.pay_note_no.split('/').pop()} · ${describe(payNote)}` }, { bold: true, merge: true }));
-    payNote.items.forEach((line, lineIndex) => rows.push(makeRow(cols, lineValues(line, lineIndex))));
+    const slab = Boolean(payNote.is_advance) || payNote.kind === 'gst_release';
+    payNote.items.forEach((line, lineIndex) => rows.push(makeRow(cols, lineValues(line, lineIndex, { slab }))));
     if (num(payNote.advance_adjusted) > 0) {
       rows.push(makeRow(cols, { description: 'Less: Advance already paid, adjusted at its full value (TDS on it was deducted when it was paid)', net: `(${amount(payNote.advance_adjusted)})` }, { merge: true }));
     }
