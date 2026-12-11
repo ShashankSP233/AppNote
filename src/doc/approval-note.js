@@ -300,11 +300,14 @@ function signatureBlock(note) {
   }];
 
   for (const step of note.steps) {
+    const assignee = step.step_type === 'accounts' && note.accounts?.workflow_reviewer_name
+      ? note.accounts.workflow_reviewer_name
+      : step.assignee_name || step.assignee_full_name || '';
     slots.push({
       role: stageLabel[step.step_type] || step.step_type,
-      name: step.step_type === 'accounts' && note.accounts?.workflow_reviewer_name
-        ? note.accounts.workflow_reviewer_name
-        : step.assignee_name || step.assignee_full_name || '',
+      // An administrator who approved in place of the assignee signs here.
+      name: step.override_by_name || assignee,
+      overrideFor: step.override_by_name ? assignee : null,
       decision: step.decision,
       at: step.decided_at,
     });
@@ -334,7 +337,9 @@ function signatureBlock(note) {
       row(group.map((slot) => {
         if (!slot) return cell('', { width: 25, borders: NO_BORDER });
         const runs = [text(slot.name || 'Name: __________________', { size: 9 })];
-        if (slot.decision === 'approved') {
+        if (slot.decision === 'approved' && slot.overrideFor !== null && slot.overrideFor !== undefined) {
+          runs.push(text(`\nAdmin override${slot.overrideFor ? ` for ${slot.overrideFor}` : ''}: ${workflowTimestamp(slot.at)}`, { size: 7.5, color: COLOURS.GOOD, break: 1 }));
+        } else if (slot.decision === 'approved') {
           runs.push(text(`\nApproved: ${workflowTimestamp(slot.at)}`, { size: 7.5, color: COLOURS.GOOD, break: 1 }));
         } else if (slot.decision === 'rejected' || slot.decision === 'on_hold') {
           const label = slot.decision === 'rejected' ? 'Rejected' : 'On hold';
