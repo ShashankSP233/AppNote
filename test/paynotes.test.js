@@ -47,6 +47,28 @@ test('Harbour Oil again, all automatic: 194Q base from the year\'s purchases, fi
   assert.equal(computePayNote([hsd], { tds194q: { prior: 6000000 } }).totals.tds_total, 1956.6);
 });
 
+test('194Q: purchases below ₹50 lakh bear no TDS; freight uses up the threshold after the bill', () => {
+  const steel = { description: 'Steel', quantity: 1, rate: 1000000, gst_rate: 18, tds_section: '194Q', tds_rate: 0.1, freight_amount: 100000 };
+  const at = (prior) => computePayNote([steel], { tds194q: { prior } });
+  // Well below: nothing deducted, on the bill or the freight.
+  assert.equal(at(0).totals.tds_total, 0);
+  assert.equal(at(0).totals.tds_194q.threshold_left_after, 3900000);
+  // ₹39.5 lakh earlier: the bill takes ₹10 lakh of the ₹10.5 lakh left, freight the rest.
+  const crossing = at(3950000).lines[0];
+  assert.equal(crossing.tds_base, 0);
+  assert.equal(crossing.freight_tds_base, 50000);
+  assert.equal(crossing.freight_tds, 50);
+  // ₹45 lakh earlier: TDS on the ₹5 lakh of bill above, and on all the freight; never on GST.
+  assert.equal(at(4500000).lines[0].tds_amount, 500);
+  assert.equal(at(4500000).lines[0].freight_tds, 100);
+  // Holding GST changes nothing about TDS.
+  const held = computePayNote([{ ...steel, hold_gst: true }], { tds194q: { prior: 4500000 } }).lines[0];
+  assert.equal(held.tds_amount, 500);
+  assert.equal(held.net_payable, 1099400);
+  // Other sections ignore the threshold.
+  assert.equal(computePayNote([{ ...steel, tds_section: '194C', tds_rate: 2 }], { tds194q: { prior: 0 } }).totals.tds_total, 22000);
+});
+
 test('GST on hold: a ticked line holds all its GST, a typed amount holds part, unticked holds none', () => {
   const line = { quantity: 1, rate: 10000, gst_rate: 18, freight_amount: 1000 };
   assert.equal(computeLine({ ...line, hold_gst: true }).gst_on_hold, 1980); // GST on the bill and on freight

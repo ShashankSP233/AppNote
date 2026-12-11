@@ -670,7 +670,21 @@ export function mountPayNotes(ctx) {
       + `${n(x.gst_on_hold_total) ? ` · GST on hold −₹${money(x.gst_on_hold_total)}` : ''}`
       + `${n(x.advance_adjusted) ? ` · Advance adjusted −₹${money(x.advance_adjusted)}` : ''}`
       + `${n(x.ld_amount) ? ` · LD −₹${money(x.ld_amount)}` : ''}${pendingLd}`
-      + ` · <b>Net to pay with this note ₹${money(x.amount_payable)}</b>${unsaved ? ' <span class="muted">(unsaved)</span>' : ''}`;
+      + ` · <b>Net to pay with this note ₹${money(x.amount_payable)}</b>${unsaved ? ' <span class="muted">(unsaved)</span>' : ''}`
+      + tds194qText((t || pn.pricing?.totals)?.tds_194q);
+  }
+
+  /** Where the vendor stands against the 194Q ₹50 lakh threshold. */
+  function tds194qText(q) {
+    if (!q) return '';
+    const before = n(q.threshold_left_before);
+    const after = n(q.threshold_left_after);
+    const state = before <= 0
+      ? 'the threshold was already crossed, so TDS applies to all of this Pay Note'
+      : after > 0
+        ? `₹${money(before - after)} of it is used by this Pay Note with no TDS; ₹${money(after)} is left before TDS starts`
+        : `this Pay Note crosses it: TDS applies only to the part above the ₹${money(before)} that was left`;
+    return `<div class="muted">194Q: purchases from this vendor earlier this year ₹${money(q.prior)} of the ₹${money(q.threshold)} threshold; ${state}.</div>`;
   }
 
   function readLine(tr) {
