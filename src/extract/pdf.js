@@ -4,9 +4,7 @@
 // A scanned one carries only pixels, which is reported back so the caller can
 // fall through to OCR.
 
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
+import { getPdfjsCanvas } from '../integrations/pdfjs-canvas.js';
 
 let pdfjsPromise = null;
 
@@ -143,7 +141,7 @@ export async function extractPdfText(buffer, { maxPages = 20 } = {}) {
 export async function renderPdfPages(buffer, { maxPages = 5, scale = 2 } = {}) {
   let canvasLib;
   try {
-    canvasLib = require('@napi-rs/canvas');
+    canvasLib = getPdfjsCanvas();
   } catch {
     return { pages: [], available: false, reason: 'The @napi-rs/canvas package is not installed, so scanned PDF pages cannot be rasterised for OCR.' };
   }

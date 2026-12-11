@@ -10,7 +10,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { noteTotals, computeDeductions, schedulePayments } from '../src/tax.js';
 import { buildComparison, comparisonSummary, quotationCost } from '../src/comparison.js';
-import { generateApprovalNote, documentFilename } from '../src/doc/index.js';
+import { generateApprovalNotePdf, documentFilename } from '../src/doc/index.js';
 import { assessReadiness } from '../src/notes-repo.js';
 
 const RAINBOW_ITEMS = [
@@ -367,13 +367,13 @@ async function main() {
     for (const item of note.readiness.advisory) console.log(`  - ${item}`);
   }
 
-  const buffer = await generateApprovalNote(note);
+  const buffer = await generateApprovalNotePdf(note);
   const outDir = process.env.SAMPLE_DIR || path.resolve('./sample-output');
   await fs.mkdir(outDir, { recursive: true });
 
   const filename = documentFilename(note);
   const target = path.join(outDir,
-    VENDOR_LIMIT === 3 ? filename : filename.replace(/\.docx$/, `_${VENDOR_LIMIT}-vendor.docx`));
+    VENDOR_LIMIT === 3 ? filename : filename.replace(/\.pdf$/, `_${VENDOR_LIMIT}-vendor.pdf`));
   await fs.writeFile(target, buffer);
 
   console.log('-'.repeat(60));

@@ -1,10 +1,9 @@
-// Small building blocks for the .docx output, so the page files read as
-// layout rather than as docx API calls.
-
-import {
-  Paragraph, TextRun, Table, TableRow, TableCell, WidthType, BorderStyle,
-  AlignmentType, VerticalAlign, ShadingType, HeadingLevel,
-} from 'docx';
+// Small building blocks for the approval-note PDF, so the page files read as
+// layout rather than as drawing calls.
+//
+// Every helper returns a plain object (a "block"). src/doc/render.js lays the
+// blocks out on PDF pages. Sizes are in points; spacing options (before,
+// after, indent) are in points as well.
 
 export const FONT = 'Arial';
 
@@ -64,71 +63,65 @@ export function comparedVendorCount(note) {
   return 0;
 }
 
-/** Points to half-points, which is what docx wants for size. */
-export const pt = (points) => Math.round(points * 2);
+export const ALIGN = { LEFT: 'left', CENTER: 'center', RIGHT: 'right' };
+export const VALIGN = { TOP: 'top', CENTER: 'center', BOTTOM: 'bottom' };
 
-const SINGLE = { style: BorderStyle.SINGLE, size: 4, color: COLOURS.RULE };
-const NONE = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
-
-export const BOX = { top: SINGLE, bottom: SINGLE, left: SINGLE, right: SINGLE };
-export const GRID = { ...BOX, insideHorizontal: SINGLE, insideVertical: SINGLE };
-export const NO_BORDER = { top: NONE, bottom: NONE, left: NONE, right: NONE, insideHorizontal: NONE, insideVertical: NONE };
+/** Table border styles: every cell edge, the outer edge only, or nothing. */
+export const GRID = 'grid';
+export const BOX = 'box';
+export const NO_BORDER = 'none';
 
 export function text(value, options = {}) {
-  return new TextRun({
+  return {
+    type: 'run',
     text: value === null || value === undefined ? '' : String(value),
-    font: FONT,
-    size: pt(options.size || 10),
+    size: options.size || 10,
     bold: options.bold || false,
-    italics: options.italic || false,
+    italic: options.italic || false,
     color: options.color || COLOURS.INK,
-    underline: options.underline ? {} : undefined,
-    break: options.break || undefined,
-  });
+    underline: Boolean(options.underline),
+    // A line break before this run, as in "\nsecond line".
+    break: options.break || 0,
+  };
 }
 
 export function para(value, options = {}) {
-  const runs = Array.isArray(value)
-    ? value
-    : [text(value, options)];
-
-  return new Paragraph({
-    children: runs,
-    alignment: options.align || AlignmentType.LEFT,
-    spacing: {
-      before: options.before !== undefined ? options.before * 20 : 0,
-      after: options.after !== undefined ? options.after * 20 : 40,
-      line: options.line || undefined,
-    },
-    indent: options.indent ? { left: options.indent * 20 } : undefined,
-    border: options.bottomRule
-      ? { bottom: { style: BorderStyle.SINGLE, size: 6, color: COLOURS.RULE, space: 2 } }
-      : undefined,
+  const runs = Array.isArray(value) ? value : [text(value, options)];
+  return {
+    type: 'para',
+    runs,
+    size: options.size || 10,
+    align: options.align || ALIGN.LEFT,
+    before: options.before ?? 0,
+    after: options.after ?? 2,
+    indent: options.indent || 0,
+    bottomRule: options.bottomRule || false,
     keepNext: options.keepNext || false,
     pageBreakBefore: options.pageBreakBefore || false,
-  });
+  };
 }
 
 export function heading(value, options = {}) {
-  return new Paragraph({
-    children: [text(value, { bold: true, size: options.size || 12, color: options.color || COLOURS.ACCENT })],
-    alignment: options.align || AlignmentType.LEFT,
-    spacing: { before: (options.before ?? 8) * 20, after: (options.after ?? 4) * 20 },
+  return para([text(value, { bold: true, size: options.size || 12, color: options.color || COLOURS.ACCENT })], {
+    align: options.align,
+    before: options.before ?? 8,
+    after: options.after ?? 4,
     keepNext: true,
-    pageBreakBefore: options.pageBreakBefore || false,
+    pageBreakBefore: options.pageBreakBefore,
   });
 }
 
+/** An empty line of 10 pt text followed by `points` of space. */
 export function spacer(points = 6) {
-  return new Paragraph({ children: [text('')], spacing: { after: points * 20 } });
+  return para([], { after: points });
 }
 
 export function bullet(value, options = {}) {
-  return new Paragraph({
-    children: Array.isArray(value) ? value : [text(value, options)],
-    bullet: { level: options.level || 0 },
-    spacing: { after: (options.after ?? 2) * 20 },
-  });
+  return {
+    ...para(Array.isArray(value) ? value : [text(value, options)], { after: options.after ?? 2 }),
+    bullet: true,
+    indent: 18 * ((options.level || 0) + 1),
+  };
 }
 
 export function cell(content, options = {}) {
@@ -143,25 +136,22 @@ export function cell(content, options = {}) {
       after: options.after ?? 1,
     })];
 
-  return new TableCell({
+  return {
+    type: 'cell',
     children,
-    width: options.width ? { size: options.width, type: WidthType.PERCENTAGE } : undefined,
-    columnSpan: options.span || undefined,
-    rowSpan: options.rowSpan || undefined,
-    verticalAlign: options.vAlign || VerticalAlign.CENTER,
-    shading: options.fill
-      ? { type: ShadingType.CLEAR, color: 'auto', fill: options.fill }
-      : undefined,
-    margins: { top: 40, bottom: 40, left: 80, right: 80 },
-    borders: options.borders || undefined,
-  });
+    width: options.width || null,
+    span: options.span || 1,
+    vAlign: options.vAlign || VALIGN.CENTER,
+    fill: options.fill || null,
+    borders: options.borders || null,
+  };
 }
 
 export function headCell(content, options = {}) {
   return cell(content, {
     bold: true,
     fill: options.fill || COLOURS.BAND,
-    align: options.align || AlignmentType.CENTER,
+    align: options.align || ALIGN.CENTER,
     size: options.size || 9.5,
     ...options,
   });
@@ -190,25 +180,44 @@ export function themed(note) {
 }
 
 export function moneyCell(value, options = {}) {
-  return cell(value, { align: AlignmentType.RIGHT, ...options });
+  return cell(value, { align: ALIGN.RIGHT, ...options });
 }
 
 export function table(rows, options = {}) {
-  return new Table({
+  return {
+    type: 'table',
     rows,
-    width: { size: options.width || 100, type: WidthType.PERCENTAGE },
+    width: options.width || 100,
     borders: options.borders || GRID,
-    columnWidths: options.columnWidths || undefined,
-    layout: options.layout || undefined,
-  });
+  };
 }
 
 export function row(cells, options = {}) {
-  return new TableRow({
-    children: cells,
-    tableHeader: options.header || false,
-    cantSplit: options.cantSplit !== false,
-  });
+  return {
+    type: 'row',
+    cells,
+    header: options.header || false,
+  };
+}
+
+/** An image, scaled to fit inside width × height points. */
+export function image(data, options = {}) {
+  return {
+    type: 'image',
+    data,
+    width: options.width || 405,
+    height: options.height || 525,
+    align: options.align || ALIGN.CENTER,
+  };
+}
+
+/**
+ * Pages taken from another PDF, inserted untouched at this point of the
+ * document. The renderer starts a new page here and reserves `pageCount`
+ * pages for them, so page numbering counts them.
+ */
+export function externalPages(key, pageCount) {
+  return { type: 'external', key, pageCount };
 }
 
 /**
@@ -218,13 +227,10 @@ export function labelledBox(label, value, options = {}) {
   return table([
     row([
       cell([
-        new Paragraph({
-          children: [
-            text(`${label}: `, { bold: true, size: options.size || 10 }),
-            text(value || '', { size: options.size || 10 }),
-          ],
-          spacing: { after: 20 },
-        }),
+        para([
+          text(`${label}: `, { bold: true, size: options.size || 10 }),
+          text(value || '', { size: options.size || 10 }),
+        ], { after: 1 }),
       ], { width: 100 }),
     ]),
   ], { borders: BOX });
@@ -247,23 +253,11 @@ export function calloutBox(lines, options = {}) {
   return table([row([cell(children, { width: 100, fill })])], { borders: BOX });
 }
 
-export const ALIGN = AlignmentType;
-export const VALIGN = VerticalAlign;
-export { Paragraph, TextRun, HeadingLevel };
-
-export const DOC_STYLES = {
-  default: {
-    document: {
-      run: { font: FONT, size: pt(10), color: COLOURS.INK },
-      paragraph: { spacing: { after: 40, line: 240 } },
-    },
-  },
-};
-
+/** Page margins in points. */
 export const PAGE_MARGINS = {
-  top: 720, bottom: 600, left: 720, right: 720,
+  top: 36, bottom: 40, left: 36, right: 36,
 };
 
 export const LANDSCAPE_MARGINS = {
-  top: 600, bottom: 600, left: 600, right: 600,
+  top: 36, bottom: 40, left: 30, right: 30,
 };

@@ -1,19 +1,34 @@
-// Assembling the whole document.
+// Assembling the whole document, drawn directly as a PDF.
 //
 // The front page and most annexures are portrait; the comparative statement is
-// landscape, because a wide table of vendors will not fit otherwise. docx
-// handles this with separate sections.
+// landscape, because a wide table of vendors will not fit otherwise. Each of
+// these is a section that starts on a new page.
+//
+// For a Reqflow requisition, Annexure A is Reqflow's own PDF print. The
+// renderer leaves a slot for its pages and numbers the document around them;
+// the pages are then copied into that slot untouched.
 
 import fs from 'node:fs';
-import { Document, Packer, PageOrientation, Header, Footer, AlignmentType, PageNumber, TextRun, ImageRun } from 'docx';
-import { buildFrontPage, buildPostDeliveryPage } from './approval-note.js';
-import { requisitionAnnexure, comparisonAnnexure, scheduleAnnexure, quotationAnnexure } from './annexures.js';
-import { DOC_STYLES, PAGE_MARGINS, LANDSCAPE_MARGINS, para, text, FONT, pt, COLOURS } from './helpers.js';
+import { readFile } from 'node:fs/promises';
+import { buildFrontPage } from './approval-note.js';
+import {
+  requisitionAnnexure, reqflowRequisitionAnnexure, comparisonAnnexure, scheduleAnnexure, quotationAnnexure,
+  isPdfFile, attachmentKey,
+} from './annexures.js';
+import { storedPath } from '../middleware.js';
+import { PAGE_MARGINS, LANDSCAPE_MARGINS } from './helpers.js';
+import { renderPdf } from './render.js';
+import { loadPdf, insertExternalPages } from './pdf.js';
 import { formatDate, slugify } from '../domain.js';
+import { fetchReqflowRequisitionPrint } from '../integrations/reqflow-print.js';
 
 const COMPANY = process.env.COMPANY_NAME || 'Dharti Dredging & Infrastructure Limited';
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+const LOGO = { width: 106.5, height: 75, top: 18 };
+const HEADER_TOP = 18;
+const FOOTER_FROM_BOTTOM = 24;
 
 /**
  * Works out which annexures this note has and what letter each one gets.
@@ -50,127 +65,138 @@ export function buildAnnexures(note) {
   }));
 }
 
-function headerFor(note, { includeLogo = false } = {}) {
-  const logoPath = new URL('../../public/logo.png', import.meta.url);
-  const logo = includeLogo && fs.existsSync(logoPath)
-    ? new ImageRun({
-      data: fs.readFileSync(logoPath),
-      transformation: { width: 142, height: 100 },
-    })
-    : null;
-
-  return new Header({
-    children: [
-      logo
-        ? para([logo], { align: AlignmentType.RIGHT, after: 7.5 })
-        : para(`Approval Note ${note.note_no || ''}`, { size: 8, color: COLOURS.MUTED, align: AlignmentType.RIGHT, after: 0 }),
-    ],
-  });
-}
-
-function footerFor(note) {
-  return new Footer({
-    children: [
-      para([
-        text(`${note.note_no || 'Approval Note'} · ${formatDate(note.note_date)} · `, { size: 8, color: COLOURS.MUTED }),
-        new TextRun({ children: ['Page ', PageNumber.CURRENT, ' of ', PageNumber.TOTAL_PAGES], font: FONT, size: pt(8), color: COLOURS.MUTED }),
-      ], { align: AlignmentType.CENTER, after: 0 }),
-    ],
-  });
-}
-
-export async function generateApprovalNote(note) {
+/** The note's sections, in page order. */
+function buildSections(note, { reqflowPageCount = 0, attachments = {} } = {}) {
   const annexures = buildAnnexures(note);
-  const header = headerFor(note);
-  const footer = footerFor(note);
-
+  const portrait = (blocks, extra = {}) => ({ orientation: 'portrait', margins: PAGE_MARGINS, blocks, ...extra });
   const sections = [];
-  const frontHeader = headerFor(note, { includeLogo: true });
-  const annexureHeader = headerFor(note);
 
-  // --- Front page (portrait) ----------------------------------------------
-  sections.push({
-    properties: {
-      page: { margin: { ...PAGE_MARGINS, top: 1200 }, size: { orientation: PageOrientation.PORTRAIT } },
-    },
-    headers: { default: frontHeader },
-    footers: { default: footer },
-    children: buildFrontPage(note, { annexureIndex: annexures }),
-  });
+  // --- Front page, under the logo ------------------------------------------
+  sections.push(portrait(buildFrontPage(note, { annexureIndex: annexures }), {
+    logo: true,
+    margins: { ...PAGE_MARGINS, top: LOGO.top + LOGO.height + 8 },
+  }));
 
-  // --- Portrait annexures before the comparison ---------------------------
+  // --- Annexure A: Reqflow's print, or the saved requisition ----------------
   const requisition = annexures.find((a) => a.kind === 'requisition');
   if (requisition) {
-    sections.push({
-      properties: {
-        page: { margin: PAGE_MARGINS, size: { orientation: PageOrientation.PORTRAIT } },
-      },
-      headers: { default: annexureHeader },
-      footers: { default: footer },
-      children: requisitionAnnexure(note, requisition.letter),
-    });
+    sections.push(portrait(reqflowPageCount
+      ? reqflowRequisitionAnnexure(reqflowPageCount)
+      : requisitionAnnexure(note, requisition.letter, { printWarning: note.reqflowPrintWarning || null, attachments })));
   }
 
-  // --- The comparison, landscape ------------------------------------------
+  // --- The comparison, landscape --------------------------------------------
   const comparison = annexures.find((a) => a.kind === 'comparison');
   if (comparison) {
-    sections.push({
-      properties: {
-        page: { margin: LANDSCAPE_MARGINS, size: { orientation: PageOrientation.LANDSCAPE } },
-      },
-      headers: { default: annexureHeader },
-      footers: { default: footer },
-      children: comparisonAnnexure(note, comparison.letter),
-    });
+    sections.push({ orientation: 'landscape', margins: LANDSCAPE_MARGINS, blocks: comparisonAnnexure(note, comparison.letter) });
   }
 
-  // --- The rest, portrait --------------------------------------------------
-  const remaining = annexures.filter((a) => !['requisition', 'comparison'].includes(a.kind));
-  if (remaining.length) {
-    const children = [];
-    for (const [index, annexure] of remaining.entries()) {
-      if (annexure.kind === 'schedule') {
-        children.push(...scheduleAnnexure(note, annexure.letter));
-      } else if (annexure.kind === 'quotation') {
-        children.push(...quotationAnnexure(note, annexure.quotation, annexure.letter));
-      }
-      void index;
-    }
-
-    sections.push({
-      properties: {
-        page: { margin: PAGE_MARGINS, size: { orientation: PageOrientation.PORTRAIT } },
-      },
-      headers: { default: annexureHeader },
-      footers: { default: footer },
-      children,
-    });
+  // --- The rest, portrait ---------------------------------------------------
+  const blocks = [];
+  for (const annexure of annexures.filter((a) => !['requisition', 'comparison'].includes(a.kind))) {
+    if (annexure.kind === 'schedule') blocks.push(...scheduleAnnexure(note, annexure.letter));
+    else if (annexure.kind === 'quotation') blocks.push(...quotationAnnexure(note, annexure.quotation, annexure.letter, { attachments }));
   }
+  if (blocks.length) sections.push(portrait(blocks));
 
-  // --- Post-delivery verification, the last page --------------------------
-  // Its own section so it always lands at the very back, whatever annexures
-  // the note happens to carry.
-  sections.push({
-    properties: {
-      page: { margin: PAGE_MARGINS, size: { orientation: PageOrientation.PORTRAIT } },
-    },
-    headers: { default: annexureHeader },
-    footers: { default: footer },
-    children: buildPostDeliveryPage(note),
-  });
-
-  const document = new Document({
-    styles: DOC_STYLES,
-    creator: COMPANY,
-    title: `Approval Note ${note.note_no || note.id}`,
-    description: note.subject || '',
-    sections,
-  });
-
-  return Packer.toBuffer(document);
+  return sections;
 }
 
-export function documentFilename(note, extension = 'docx') {
+let logoCache;
+function logo() {
+  if (logoCache === undefined) {
+    const logoPath = new URL('../../public/logo.png', import.meta.url);
+    logoCache = fs.existsSync(logoPath) ? fs.readFileSync(logoPath) : null;
+  }
+  return logoCache;
+}
+
+/** Header and footer, drawn on each page once the page count is known. */
+function decorator(note) {
+  return (doc, { section, pageNumber, totalPages, width, height, text }) => {
+    const right = width - section.margins.right;
+    if (section.logo && logo()) {
+      doc.image(logo(), right - LOGO.width, LOGO.top, { fit: [LOGO.width, LOGO.height], align: 'right' });
+    } else {
+      text(`Approval Note ${note.note_no || ''}`, right, HEADER_TOP, { size: 8, align: 'right' });
+    }
+    text(
+      `${note.note_no || 'Approval Note'} · ${formatDate(note.note_date)} · Page ${pageNumber} of ${totalPages}`,
+      width / 2, height - FOOTER_FROM_BOTTOM, { size: 8, align: 'center' },
+    );
+  };
+}
+
+/** Reqflow's print for Annexure A, or a warning to show with the saved copy. */
+async function loadReqflowPrint(note) {
+  if (note.requisition_source !== 'reqflow') return { note };
+  try {
+    const bytes = await fetchReqflowRequisitionPrint(note.requisition_source_id);
+    const pdf = await loadPdf(bytes, "Reqflow's requisition print");
+    return { note, pdf };
+  } catch (error) {
+    const warning = error?.status === 401 || /not logged in|unauthori[sz]ed/i.test(error?.message || '')
+      ? 'The official Reqflow requisition print could not be accessed (Reqflow returned 401). The requisition details saved in AppNote are shown below.'
+      : 'The official Reqflow requisition print could not be loaded. The requisition details saved in AppNote are shown below.';
+    console.warn(`[document] Reqflow print unavailable for note ${note.id}; using saved requisition snapshot: ${error.message}`);
+    return { note: { ...note, reqflowPrintWarning: warning } };
+  }
+}
+
+/**
+ * Opens every PDF attached to the note's quotations (and requisition scans),
+ * so the layout knows how many pages to leave for each. One that cannot be
+ * read is listed with the reason instead, and stays in the ZIP package.
+ */
+async function loadAttachedPdfs(note) {
+  const files = [
+    ...(note.files || []).filter((f) => f.kind === 'requisition'),
+    ...(note.quotations || []).flatMap((q) => q.files || []),
+  ].filter(isPdfFile);
+
+  const attachments = {};
+  const sources = {};
+  await Promise.all(files.map(async (file) => {
+    try {
+      const bytes = await readFile(storedPath(file.stored_name));
+      const pdf = await loadPdf(bytes, file.original_name);
+      attachments[file.stored_name] = { pageCount: pdf.getPageCount() };
+      sources[attachmentKey(file)] = pdf;
+    } catch (error) {
+      const reason = error.code === 'ENOENT' ? 'the file is missing from storage.' : error.message;
+      console.warn(`[document] Attached PDF ${file.original_name} on note ${note.id} not inserted: ${error.detail || reason}`);
+      attachments[file.stored_name] = { error: reason };
+    }
+  }));
+  return { attachments, sources };
+}
+
+/**
+ * The approval note as a PDF. Reqflow's own print is Annexure A, and each
+ * attached quotation PDF follows its annexure, all with their original pages.
+ */
+export async function generateApprovalNotePdf(note) {
+  const [reqflow, attached] = await Promise.all([loadReqflowPrint(note), loadAttachedPdfs(note)]);
+  const documentNote = reqflow.note;
+
+  const { pdf, slots } = await renderPdf({
+    sections: buildSections(documentNote, {
+      reqflowPageCount: reqflow.pdf?.getPageCount() || 0,
+      attachments: attached.attachments,
+    }),
+    decorate: decorator(documentNote),
+    info: {
+      Title: `Approval Note ${documentNote.note_no || documentNote.id}`,
+      Author: COMPANY,
+      Creator: COMPANY,
+      Subject: documentNote.subject || '',
+    },
+  });
+
+  return insertExternalPages(pdf, slots, { reqflow: reqflow.pdf, ...attached.sources });
+}
+
+export function documentFilename(note, extension = 'pdf') {
   const vendor = note.selected_quotation?.vendor_name;
   const parts = [
     'Approval-Note',
@@ -181,4 +207,4 @@ export function documentFilename(note, extension = 'docx') {
   return `${parts.join('_')}.${extension}`;
 }
 
-export { buildFrontPage, buildPostDeliveryPage };
+export { buildFrontPage };

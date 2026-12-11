@@ -448,8 +448,8 @@ export function assessAccountsReadiness(note) {
     return { canApprove: false, blocking };
   }
 
-  if (!accounts.workflow_reviewed_at) {
-    blocking.push('Accounts must complete and save the Accounts tab during this approval round.');
+  if (!accounts.workflow_reviewed_at || !accounts.workflow_reviewer_name?.trim()) {
+    blocking.push('Accounts verification and signer name have not been confirmed.');
   }
 
   if (!accounts.gst_number_checked) blocking.push("The vendor's GST number has not been verified.");
