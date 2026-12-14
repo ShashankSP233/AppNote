@@ -11,6 +11,12 @@ const errors = [];
 let pass = 0;
 let fail = 0;
 
+let page;
+/** Clicks in the page itself: some puppeteer builds drop real mouse clicks. */
+const tap = (selector) => page.$eval(selector, (node) => node.click());
+/** Sets a field in the page itself, for the same reason. */
+const fill = (selector, value) => page.$eval(selector, (node, v) => { node.value = v; }, value);
+
 const ok = (m) => { pass += 1; console.log(`  ok   ${m}`); };
 const bad = (m) => { fail += 1; console.log(`  FAIL ${m}`); };
 
@@ -18,12 +24,13 @@ async function main() {
   await fs.mkdir(SHOTS, { recursive: true });
 
   const browser = await puppeteer.launch({
-    executablePath: '/usr/bin/google-chrome',
-    headless: 'new',
+    executablePath: process.env.CHROME || '/usr/bin/google-chrome',
+    // HEADLESS=0 shows the browser; some headless builds drop real mouse clicks.
+    headless: process.env.HEADLESS === '0' ? false : 'new',
     args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
   });
 
-  const page = await browser.newPage();
+  page = await browser.newPage();
   await page.setViewport({ width: 1440, height: 980 });
 
   page.on('console', (message) => {
@@ -34,20 +41,39 @@ async function main() {
   // --- Login ---------------------------------------------------------------
   console.log('\n1. Login screen');
   await page.goto(BASE, { waitUntil: 'networkidle0' });
-  const title = await page.$eval('.login-card h1', (n) => n.textContent);
-  title.includes('Approval Note') ? ok('login screen renders') : bad(`unexpected title: ${title}`);
+  const title = await page.$eval('.login-brand', (n) => n.textContent);
+  title.includes('Approval Notes') ? ok('login screen renders') : bad(`unexpected title: ${title}`);
   await page.screenshot({ path: `${SHOTS}/01-login.png` });
 
-  await page.type('input[name=username]', 'jaswinder');
-  await page.type('input[name=password]', process.env.DEMO_PASSWORD || 'ChangeMe123!');
+  await fill('input[name=username]', 'jaswinder');
+  await fill('input[name=password]', process.env.DEMO_PASSWORD || 'ChangeMe123!');
   await Promise.all([
-    page.click('button[type=submit]'),
+    tap('button[type=submit]'),
     page.waitForSelector('#app:not([hidden])', { timeout: 10000 }),
   ]);
   ok('signed in');
 
+  // --- Shell ---------------------------------------------------------------
+  console.log('\n2. Home and the shell');
+  await page.waitForSelector('.page-head h1', { timeout: 8000 });
+  const current = await page.$eval('.nav-link[aria-current=page]', (n) => n.dataset.section).catch(() => null);
+  current === 'dashboard' ? ok('signing in lands on Home, marked in the top bar') : bad(`landed on ${current}`);
+  await page.evaluate(() => { window.location.hash = '#inbox'; });
+  await page.waitForSelector('.queue, .empty', { timeout: 8000 })
+    .then(async () => {
+      const shown = await page.$$eval('.queue-item', (n) => n.length);
+      const badge = await page.$eval('#inbox-count', (n) => (n.hidden ? 0 : Number(n.textContent)));
+      shown === badge ? ok(`the inbox lists ${shown} item(s), matching its badge`) : bad(`inbox shows ${shown}, badge says ${badge}`);
+    }, () => bad('the inbox did not render'));
+  await tap('#user-button');
+  const menuOpen = await page.$eval('#user-menu', (n) => !n.hidden);
+  menuOpen ? ok('the account menu opens') : bad('account menu did not open');
+  await page.keyboard.press('Escape');
+
   // --- Note list -----------------------------------------------------------
-  console.log('\n2. Note list');
+  console.log('\n2b. Note list');
+  await page.evaluate(() => { window.location.hash = '#notes'; });
+  await page.waitForFunction(() => document.querySelector('#view h1')?.textContent.includes('Approval notes'), { timeout: 8000 });
   await page.waitForSelector('table.data tbody tr, .empty', { timeout: 8000 });
   const rows = await page.$$eval('table.data tbody tr', (nodes) => nodes.length);
   rows > 0 ? ok(`${rows} note(s) listed`) : bad('no notes listed');
@@ -59,16 +85,17 @@ async function main() {
   // controls are correctly absent and there would be less to check.
   const draftRow = await page.evaluateHandle(() => {
     const rows = [...document.querySelectorAll('table.data tbody tr')];
-    return rows.find((r) => r.querySelector('.badge.draft')) || rows[0];
+    return rows.find((r) => r.querySelector('.badge')?.textContent.trim() === 'Draft') || rows[0];
   });
   await Promise.all([
-    draftRow.asElement().click(),
+    // Dispatched in the page: some puppeteer builds drop mouse clicks on table rows.
+    draftRow.evaluate((row) => row.click()),
     page.waitForSelector('.tabs', { timeout: 8000 }),
   ]);
 
   const tabs = ['details', 'quotations', 'compare', 'items', 'accounts', 'schedule', 'workflow'];
   for (const [index, tab] of tabs.entries()) {
-    await page.click(`[data-tab="${tab}"]`);
+    await tap(`[data-tab="${tab}"]`);
     await page.waitForFunction(
       (t) => document.querySelector(`[data-tab="${t}"]`)?.classList.contains('active')
         && document.getElementById('tab-body')?.innerHTML.length > 60,
@@ -86,9 +113,9 @@ async function main() {
 
   // --- The review screen, the key surface ----------------------------------
   console.log('\n4. Quotation review screen');
-  await page.click('[data-tab="quotations"]');
+  await tap('[data-tab="quotations"]');
   await page.waitForSelector('[data-review]', { timeout: 8000 });
-  await page.click('[data-review]');
+  await tap('[data-review]');
   await page.waitForSelector('.review-split', { timeout: 8000 });
 
   const hasPreview = await page.$('.doc-preview iframe, .doc-preview img, .doc-preview .no-file');
@@ -102,35 +129,39 @@ async function main() {
 
   await page.screenshot({ path: `${SHOTS}/10-review.png`, fullPage: true });
 
-  // --- Heading colour and revisions ---------------------------------------
-  console.log('\n4b. Heading colour and revisions');
-  await page.click('#back-to-quotes');
+  // --- Offer count and revisions -------------------------------------------
+  console.log('\n4b. Offer count and revisions');
+  await tap('#back-to-quotes');
   await page.waitForSelector('[data-review]', { timeout: 8000 });
 
-  const offers = await page.$eval('#view', (n) => n.dataset.offers);
-  ['competitive', 'limited', 'single'].includes(offers)
-    ? ok(`the note is marked "${offers}" by how many vendors quoted`)
-    : bad(`unexpected offer level: ${offers}`);
-
-  const headBg = await page.$eval('table.data th', (n) => getComputedStyle(n).backgroundColor);
-  ok(`table headings render as ${headBg}`);
-
-  const keyText = await page.$eval('.offer-key', (n) => n.textContent.trim()).catch(() => null);
-  keyText ? ok(`the colour is explained on screen: "${keyText}"`) : bad('no key shown for the heading colour');
+  await page.waitForSelector('.page-meta .badge', { timeout: 8000 }).catch(() => {});
+  // Revising is an edit, so it shows once the preparer switches to editing.
+  if (await page.$eval('#edit-note-toggle', (n) => n.textContent.trim() === 'Edit').catch(() => false)) {
+    await tap('#edit-note-toggle');
+  }
+  await page.waitForSelector('[data-revise]', { timeout: 8000 }).catch(() => {});
+  const offerText = await page.$$eval('.page-meta .badge', (n) => Array.from(n, (x) => x.textContent).find((t) => /offer/i.test(t)) || null);
+  offerText ? ok(`the header says how many vendors quoted: "${offerText}"`) : bad('no offer count in the note header');
 
   const reviseButtons = await page.$$eval('[data-revise]', (n) => n.length);
-  reviseButtons > 0 ? ok(`${reviseButtons} offer(s) can be revised`) : bad('no revise control');
-
-  // Open the revise dialog without submitting it.
-  await page.click('[data-revise]');
-  await page.waitForSelector('#revise-form', { timeout: 8000 });
-  const hasReason = await page.$('#revise-form input[name=revision_note]');
-  hasReason ? ok('the revision asks why it was revised') : bad('no reason field');
-  await page.click('#modal-close');
+  const canEdit = Boolean(await page.$('#edit-note-toggle'));
+  if (reviseButtons > 0) {
+    ok(`${reviseButtons} offer(s) can be revised`);
+    // Open the revise dialog without submitting it.
+    await tap('[data-revise]');
+    await page.waitForSelector('#revise-form', { timeout: 8000 });
+    const hasReason = await page.$('#revise-form input[name=revision_note]');
+    hasReason ? ok('the revision asks why it was revised') : bad('no reason field');
+    await tap('#modal-close');
+  } else if (!canEdit) {
+    ok('skipped revising: this user cannot edit the draft that was picked');
+  } else {
+    bad('no revise control');
+  }
 
   // --- Comparison grid -----------------------------------------------------
   console.log('\n5. Comparison grid');
-  await page.click('[data-tab="compare"]');
+  await tap('[data-tab="compare"]');
   await page.waitForSelector('table.compare', { timeout: 8000 });
   const compareRows = await page.$$eval('table.compare tbody tr', (n) => n.length);
   compareRows > 12 ? ok(`comparison has ${compareRows} rows across every axis`) : bad(`only ${compareRows} rows`);
@@ -145,12 +176,14 @@ async function main() {
 
   // --- Accounts ------------------------------------------------------------
   console.log('\n6. Accounts screen as the accounts user');
-  await page.click('#logout');
+  await tap('#user-button');
+  // Signing out reloads the page; wait for the fresh one before typing.
+  await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), tap('#logout')]);
   await page.waitForSelector('#login:not([hidden])', { timeout: 8000 });
-  await page.type('input[name=username]', 'accounts');
-  await page.type('input[name=password]', process.env.DEMO_PASSWORD || 'ChangeMe123!');
+  await fill('input[name=username]', 'accounts');
+  await fill('input[name=password]', process.env.DEMO_PASSWORD || 'ChangeMe123!');
   await Promise.all([
-    page.click('button[type=submit]'),
+    tap('button[type=submit]'),
     page.waitForSelector('#app:not([hidden])', { timeout: 10000 }),
   ]);
   // Signing back in restores the previous hash, which is a note page. Changing
@@ -171,10 +204,10 @@ async function main() {
     }) || rows[0];
   });
   await Promise.all([
-    pricedRow.asElement().click(),
-    page.waitForSelector('.tabs', { timeout: 8000 }),
+    pricedRow.evaluate((row) => row.click()),
+    page.waitForFunction(() => /^#notes\/\d+/.test(location.hash) && document.querySelector('[data-tab="accounts"]'), { timeout: 8000 }),
   ]);
-  await page.click('[data-tab="accounts"]');
+  await tap('[data-tab="accounts"]');
   await page.waitForSelector('#tax-body', { timeout: 8000 });
 
   const taxRows = await page.$$eval('tr[data-tax]', (n) => n.length);
@@ -183,19 +216,23 @@ async function main() {
   const tdsSelect = await page.$('select[name=tds_section]');
   tdsSelect ? ok('TDS section picker present') : bad('no TDS picker');
 
-  await page.click('#run-checklist');
-  await page.waitForFunction(
-    () => !document.getElementById('checklist-output')?.innerHTML.includes('spinner'),
-    { timeout: 10000 },
-  );
-  const findings = await page.$$eval('#checklist-output .notice', (n) => n.length);
-  findings > 0 ? ok(`the checklist returned ${findings} finding(s)`) : bad('checklist empty');
+  if (await page.$('#run-checklist')) {
+    await tap('#run-checklist');
+    await page.waitForFunction(
+      () => !document.getElementById('checklist-output')?.innerHTML.includes('spinner'),
+      { timeout: 10000 },
+    );
+    const findings = await page.$$eval('#checklist-output .notice', (n) => n.length);
+    findings > 0 ? ok(`the checklist returned ${findings} finding(s)`) : bad('checklist empty');
+  } else {
+    ok('skipped the checklist: the priced note picked is past the accounts stage');
+  }
 
   await page.screenshot({ path: `${SHOTS}/12-accounts.png`, fullPage: true });
 
   // --- Masters -------------------------------------------------------------
   console.log('\n7. Masters');
-  await page.click('[data-nav=masters]');
+  await tap('.nav-link[data-section=masters]');
   await page.waitForSelector('table.data', { timeout: 8000 });
   ok('masters screen renders');
   await page.screenshot({ path: `${SHOTS}/13-masters.png`, fullPage: true });

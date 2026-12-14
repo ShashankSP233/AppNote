@@ -10,7 +10,7 @@ export function mountPayNotes(ctx) {
   const {
     api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
     openModal, closeModal, downloadFile, STAGE_LABEL, STAGE_ROLE, signsAsSelf, debounce, truncate,
-    pdfPane, wirePdfPane,
+    pdfPane, wirePdfPane, confirmDialog, statusChip, emptyState, pageHeader, readField, humanize,
   } = ctx;
 
   const PN_STATUS = {
@@ -32,10 +32,11 @@ export function mountPayNotes(ctx) {
   const CLOSURE_LABEL = { accounts: 'Accounts', approve_md: 'Managing Director', approve_chairman: 'Chairman' };
 
   const pnBadge = (status, editsRequested = false) => {
-    const [label, cls] = PN_STATUS[status] || [status, 'draft'];
-    return `<span class="badge ${editsRequested ? 'hold' : cls}">${esc(editsRequested ? 'Edits required' : label)}</span>`;
+    if (editsRequested) return statusChip('Edits required', 'hold');
+    const [label, tone] = PN_STATUS[status] || [humanize(status), 'draft'];
+    return statusChip(label, tone);
   };
-  const paymentBadge = (status) => `<span class="badge ${PAYMENT_STATUS_CLASS[status.key] || 'draft'}">${esc(status.label)}</span>`;
+  const paymentBadge = (status) => statusChip(status.label || humanize(status.key), PAYMENT_STATUS_CLASS[status.key] || 'draft');
   const n = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
   const r2 = (value) => Math.round(n(value) * 100) / 100;
   const shortNo = (payNoteNo) => String(payNoteNo || '').split('/').pop();
@@ -120,7 +121,7 @@ export function mountPayNotes(ctx) {
     view().innerHTML = `
       <div class="toolbar">
         <button class="btn ghost" id="back-list">← Pay Notes</button>
-        <h1 style="margin:0">${esc(note.note_no || `Note #${note.id}`)}</h1>
+        <h1 class="m-0">${esc(note.note_no || `Note #${note.id}`)}</h1>
         ${paymentBadge(summary.status)}
         <div class="spacer"></div>
         <button class="btn" id="open-note">Open approval note</button>
@@ -193,7 +194,7 @@ export function mountPayNotes(ctx) {
         <p><b>${esc(milestone.milestone)}</b> — scheduled net ₹${money(milestone.amount)}</p>
         ${already ? `<div class="notice warn">${already} Pay Note(s) already raised against this milestone. Raise another only for a further invoice.</div>` : ''}
         <form id="raise-form">
-          <label style="display:flex;gap:8px;align-items:center;margin:10px 0">
+          <label class="hstack my-2">
             <input type="checkbox" name="is_advance" ${guessAdvance ? 'checked' : ''}>
             This is an advance, paid before the invoice
           </label>
@@ -276,7 +277,7 @@ export function mountPayNotes(ctx) {
         ${closureTimeline(data.closure_steps)}
         ${data.closure_my_turn ? `
           <div class="field"><span>Comments</span><textarea id="closure-comments" rows="2"></textarea></div>
-          <div style="display:flex;gap:8px">
+          <div class="flex">
             <button class="btn good" data-closure="approved">Sign off closure</button>
             <button class="btn danger" data-closure="rejected">Send back to payment</button>
           </div>` : '<p class="muted">Waiting on the next sign-off.</p>'}
@@ -318,7 +319,7 @@ export function mountPayNotes(ctx) {
     el('close-note')?.addEventListener('click', async () => {
       const reason = el('closure-reason')?.value.trim() || undefined;
       if (el('closure-reason') && !reason) { toast('Give the reason for closing the note short.', 'bad'); return; }
-      if (!window.confirm(reason ? 'Short-close this approval note? This cannot be undone here.' : 'Close this approval note? This cannot be undone here.')) return;
+      if (!await confirmDialog({ title: reason ? 'Short-close this approval note?' : 'Close this approval note?', body: 'This cannot be undone here.', confirmLabel: reason ? 'Short-close' : 'Close note' })) return;
       try {
         await api.post(`/paynotes/note/${noteId}/close`, { reason });
         toast('Approval note closed.', 'good');
@@ -415,7 +416,7 @@ export function mountPayNotes(ctx) {
     view().innerHTML = `
       <div class="toolbar">
         <button class="btn ghost" id="back-note">← ${esc(pn.note.note_no || 'Note')}</button>
-        <h1 style="margin:0">${esc(shortNo(pn.pay_note_no))}</h1>
+        <h1 class="m-0">${esc(shortNo(pn.pay_note_no))}</h1>
         ${pnBadge(pn.status, pn.edit_request_pending)}
         <span class="badge ${pn.kind === 'unscheduled' ? 'bad' : 'draft'}">${esc(KIND_LABEL[pn.kind])}${pn.is_advance ? ' · advance' : ''}</span>
         ${pn.exceeds_approved ? '<span class="badge bad">Over approval</span>' : ''}
@@ -555,9 +556,9 @@ export function mountPayNotes(ctx) {
       <form id="pn-details">
         <div class="field-row">
           <label class="field"><span>Date of preparation</span><input type="date" name="pay_note_date" value="${esc(pn.pay_note_date || '')}" ${dis}></label>
-          ${pn.kind === 'milestone' ? `<label class="field" style="display:flex;gap:8px;align-items:center;padding-top:20px">
+          ${pn.kind === 'milestone' ? `<label class="hstack field-align field">
             <input type="checkbox" name="is_advance" ${pn.is_advance ? 'checked' : ''} ${dis}> Advance, paid before the invoice</label>` : ''}
-          ${pn.kind !== 'gst_release' ? `<label class="field" style="display:flex;gap:8px;align-items:center;padding-top:20px">
+          ${pn.kind !== 'gst_release' ? `<label class="hstack field-align field">
             <input type="checkbox" name="is_final" ${pn.is_final ? 'checked' : ''} ${dis}> Final payment on this approval note</label>` : ''}
         </div>
         ${invoice ? `<div class="field-row">
@@ -582,7 +583,7 @@ export function mountPayNotes(ctx) {
             <p data-ld-preview>${ldPreview(ld)}</p>
             <label class="field"><span>LD remark ${ld?.overridden ? '<b>(required: the LD differs from the calculation)</b>' : ''}</span>
               <textarea name="ld_remark" rows="2" placeholder="For example: delay due to port congestion accepted by the site; LD reduced by mutual agreement." ${dis}>${esc(pn.ld_remark || '')}</textarea></label>
-            <div style="display:flex;gap:12px;align-items:center">
+            <div class="hstack gap-3">
               ${editable ? `<button class="btn ${pn.ld_confirmed_at ? '' : 'primary'}" type="button" id="ld-apply">${pn.ld_confirmed_at ? 'Re-apply LD' : 'Apply LD'}</button>` : ''}
               ${editable && pn.ld_confirmed_at ? '<button class="btn ghost" type="button" id="ld-withdraw">Withdraw LD</button>' : ''}
               <span class="muted">${pn.ld_confirmed_at
@@ -692,7 +693,7 @@ export function mountPayNotes(ctx) {
           ${showDiscount ? '<th>Disc. %</th>' : ''}<th>Bill amount</th><th>GST %</th>${showFreight ? '<th>Freight</th><th>Freight GST %</th>' : ''}
           <th class="right">Total payable<br><small class="muted">before TDS</small></th>
           <th>TDS section</th><th>TDS %</th><th>TDS base</th>${showFreight ? '<th>Freight TDS %</th>' : ''}
-          <th title="Hold this line's GST back until a GST release Pay Note"><label style="white-space:nowrap"><input type="checkbox" id="hold-all" ${can('hold_gst') ? '' : 'disabled'} ${pn.items.length && pn.items.every((l) => l.hold_gst) ? 'checked' : ''}> Hold GST</label></th><th>GST on hold</th>
+          <th title="Hold this line's GST back until a GST release Pay Note"><label class="nowrap"><input type="checkbox" id="hold-all" ${can('hold_gst') ? '' : 'disabled'} ${pn.items.length && pn.items.every((l) => l.hold_gst) ? 'checked' : ''}> Hold GST</label></th><th>GST on hold</th>
           <th class="right">Net payable</th><th></th></tr></thead>
         <tbody>${priced.map((line, index) => `<tr data-line="${line.id ?? ''}" data-source="${line.source_note_item_id ?? ''}">
           <td>${index + 1}</td>
@@ -720,11 +721,11 @@ export function mountPayNotes(ctx) {
           <tr><td colspan="99" class="right" id="pn-totals">${totalsText(pn)}</td></tr>
         </tfoot>
       </table></div>
-      ${pn.note.gst_hold ? `<div class="card-body notice amber" style="margin:8px 12px">The approval note holds GST${pn.note.gst_hold_remark ? `: ${esc(pn.note.gst_hold_remark)}` : ''}. Invoice lines start with GST held; untick a line to pay its GST now.</div>` : ''}
+      ${pn.note.gst_hold ? `<div class="pad-note card-body notice amber">The approval note holds GST${pn.note.gst_hold_remark ? `: ${esc(pn.note.gst_hold_remark)}` : ''}. Invoice lines start with GST held; untick a line to pay its GST now.</div>` : ''}
       ${preparerEdits || accountsEdits ? '<div class="card-body muted">Ticking Hold GST holds all of that line’s GST (and freight GST); type a smaller amount to hold only part. Grey figures are worked out automatically: bill = qty × rate less the approved discount; freight takes the line’s GST and TDS rates; a 194Q TDS base counts only purchases above ₹50 lakh from this vendor this year (as recorded in Pay Notes). Type over any of them to correct it; clear the box to go back to automatic.</div>' : ''}
       ${preparerEdits ? '<div class="card-body"><button class="btn primary" id="save-lines">Save lines</button></div>' : ''}
-      ${accountsEdits && !preparerEdits ? `<div class="card-body" style="display:flex;gap:12px;align-items:end;flex-wrap:wrap">
-        ${!pn.is_advance && pn.kind !== 'gst_release' ? `<label class="field" style="margin:0"><span>Advance adjusted (₹)</span>
+      ${accountsEdits && !preparerEdits ? `<div class="flex gap-3 items-end flex-wrap card-body">
+        ${!pn.is_advance && pn.kind !== 'gst_release' ? `<label class="m-0 field"><span>Advance adjusted (₹)</span>
           <input type="number" step="0.01" min="0" id="acc-advance" class="auto-field" title="${AUTO_TITLE}" value="${pn.advance_override ?? ''}" placeholder="${money(pn.pricing?.totals?.advance_auto ?? 0)} auto"></label>` : ''}
         <button class="btn primary" id="save-tax">Save tax treatment</button>
         <span class="muted">Accounts can correct TDS, its base, any automatic figure, and the GST to hold back.</span></div>` : ''}
@@ -863,7 +864,7 @@ export function mountPayNotes(ctx) {
       <p class="muted">For checking online only; they are not printed with the Pay Note.</p>
       ${group('invoice', 'Vendor invoice')}
       ${group('supporting', 'Supporting documents')}
-      ${canAdd ? `<form id="pn-upload" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+      ${canAdd ? `<form id="pn-upload" class="hstack flex-wrap mt-2">
         <select name="kind"><option value="invoice">Vendor invoice</option><option value="supporting">Supporting document</option></select>
         <input type="file" name="files" multiple required>
         <button class="btn" type="submit">Upload</button></form>` : ''}
@@ -897,7 +898,7 @@ export function mountPayNotes(ctx) {
         <label class="field"><span>Accounts remark</span><textarea name="accounts_remark" rows="2" ${dis}>${esc(pn.accounts_remark || '')}</textarea></label>
         ${editable ? '<button class="btn" type="submit">Save remarks</button>' : ''}
       </form>
-      <div style="display:flex;gap:12px;align-items:center;margin-top:10px">
+      <div class="hstack gap-3 mt-2">
         ${editable ? `<button class="btn primary" id="pn-accounts-verify">${verified ? 'Update verifying person' : 'Accounts verified'}</button>` : ''}
         <span class="muted">${verified ? `Verified by ${esc(pn.accounts_signer_name)} on ${fmtDateTime(pn.accounts_verified_at)}. Any later change clears this.` : 'Not verified yet. Accounts must verify before approving its step.'}</span>
       </div>
@@ -962,12 +963,12 @@ export function mountPayNotes(ctx) {
       ${preparerEdits ? `${pn.readiness.canSubmit
         ? `<button class="btn primary wide" id="pn-submit">${pn.edit_request_pending ? 'Resubmit for all approvals' : 'Submit for approval'}</button>`
         : '<p class="muted">Complete the items listed at the top to submit.</p>'}
-        ${['on_hold', 'rejected'].includes(pn.status) && !pn.edit_request_pending ? '<button class="btn wide" id="pn-resume" style="margin-top:8px">Put it back into the flow</button>' : ''}
-        <div style="margin-top:12px">${neverSubmitted ? '<button class="btn small danger" id="pn-delete">Delete draft</button>' : '<button class="btn small danger" id="pn-cancel">Cancel this Pay Note</button>'}</div>` : ''}
+        ${['on_hold', 'rejected'].includes(pn.status) && !pn.edit_request_pending ? '<button class="mt-2 btn wide" id="pn-resume">Put it back into the flow</button>' : ''}
+        <div class="mt-3">${neverSubmitted ? '<button class="btn small danger" id="pn-delete">Delete draft</button>' : '<button class="btn small danger" id="pn-cancel">Cancel this Pay Note</button>'}</div>` : ''}
 
       ${myTurn ? `<h4>Waiting on you</h4>
         <div class="field"><span>Comments</span><textarea id="pn-comments" rows="2"></textarea></div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div class="flex flex-wrap">
           <button class="btn good" data-pn-decision="approved">Approve</button>
           <button class="btn" data-pn-decision="on_hold">Put on hold</button>
           <button class="btn danger" data-pn-decision="rejected">Reject</button>
@@ -997,7 +998,7 @@ export function mountPayNotes(ctx) {
     });
     el('pn-resume')?.addEventListener('click', () => api.post(`/paynotes/${pn.id}/resume`, {}).then(() => refresh(pn.id)).catch(showError));
     el('pn-delete')?.addEventListener('click', async () => {
-      if (!window.confirm('Delete this draft Pay Note?')) return;
+      if (!await confirmDialog({ title: 'Delete this draft Pay Note?', body: 'The draft and its lines will be removed.', confirmLabel: 'Delete', danger: true })) return;
       try {
         await api.del(`/paynotes/${pn.id}`);
         toast('Draft deleted.', 'good');
@@ -1070,7 +1071,7 @@ export function mountPayNotes(ctx) {
           <td>${['accounts', 'admin'].includes(state.user.role) && pn.note.status === 'approved' ? `<button class="btn small ghost" data-remove-payment="${p.id}">Remove</button>` : ''}</td></tr>`).join('')}
       </tbody></table>` : '<p class="muted">No payment recorded yet.</p>'}
       <p>To pay ₹${money(pn.amount_payable)} · paid ₹${money(pn.paid_amount)} · <b>remaining ₹${money(remaining)}</b></p>
-      ${canPay ? `<form id="pn-pay" class="field-row" style="flex-wrap:wrap">
+      ${canPay ? `<form id="pn-pay" class="flex-wrap field-row">
         <label class="field"><span>Paid from (company)</span><input name="paid_from_company" required></label>
         <label class="field"><span>Bank account</span><input name="paid_from_account" required></label>
         <label class="field"><span>Mode</span><select name="payment_mode"><option>NEFT/RTGS</option><option>Cheque</option><option>IMPS</option><option>DD</option><option>Other</option></select></label>
@@ -1078,7 +1079,7 @@ export function mountPayNotes(ctx) {
         <label class="field"><span>Paid on</span><input type="date" name="paid_on" required value="${new Date().toISOString().slice(0, 10)}"></label>
         <label class="field"><span>Amount (₹)</span><input type="number" step="0.01" name="amount" required value="${remaining}"></label>
         <label class="field"><span>Remarks</span><input name="remarks"></label>
-        <div style="align-self:end"><button class="btn primary" type="submit">Record payment</button></div>
+        <div class="self-end"><button class="btn primary" type="submit">Record payment</button></div>
       </form>` : ''}
     </div></div>`;
   }
@@ -1098,10 +1099,10 @@ export function mountPayNotes(ctx) {
            ${pn.hard_copy_remark ? `<p class="muted">${esc(pn.hard_copy_remark)}</p>` : ''}
            ${canMark ? '<button class="btn small ghost" id="original-unmark">Not received after all</button>' : ''}`
         : `<p><span class="badge hold">Awaited</span> Payment can go ahead on the soft copy; the approval note cannot be closed until Accounts receives the original.</p>
-           ${canMark ? `<form id="original-form" class="field-row" style="flex-wrap:wrap">
+           ${canMark ? `<form id="original-form" class="flex-wrap field-row">
              <label class="field"><span>Received on</span><input type="date" name="received_on" required value="${new Date().toISOString().slice(0, 10)}"></label>
-             <label class="field" style="flex:1"><span>Remark</span><input name="remark" placeholder="e.g. by courier, filed in Accounts"></label>
-             <div style="align-self:end"><button class="btn primary" type="submit">Mark original received</button></div>
+             <label class="flex-1 field"><span>Remark</span><input name="remark" placeholder="e.g. by courier, filed in Accounts"></label>
+             <div class="self-end"><button class="btn primary" type="submit">Mark original received</button></div>
            </form>` : ''}`}
     </div></div>`;
   }
@@ -1117,7 +1118,7 @@ export function mountPayNotes(ctx) {
       } catch (error) { showError(error); }
     });
     el('original-unmark')?.addEventListener('click', async () => {
-      if (!window.confirm('Record the original invoice as not received?')) return;
+      if (!await confirmDialog({ title: 'Mark the original invoice as not received?', confirmLabel: 'Mark not received' })) return;
       try {
         await api.post(`/paynotes/${pn.id}/original-invoice`, { received: false });
         await refresh(pn.id);
@@ -1136,7 +1137,7 @@ export function mountPayNotes(ctx) {
       } catch (error) { showError(error); }
     });
     view().querySelectorAll('[data-remove-payment]').forEach((button) => button.addEventListener('click', async () => {
-      if (!window.confirm('Remove this payment entry?')) return;
+      if (!await confirmDialog({ title: 'Remove this payment entry?', confirmLabel: 'Remove', danger: true })) return;
       try {
         await api.del(`/paynotes/${pn.id}/payments/${button.dataset.removePayment}`);
         await refresh(pn.id);
@@ -1144,37 +1145,5 @@ export function mountPayNotes(ctx) {
     }));
   }
 
-  // ---------------------------------------------------------------------------
-  // Inbox section
-  // ---------------------------------------------------------------------------
-
-  async function inboxSection() {
-    const { pay_notes: payNotes, closures } = await api.get('/paynotes/inbox');
-    if (!payNotes.length && !closures.length) return '';
-    const action = (p) => (p.status === 'pending_payment' ? 'To be paid'
-      : p.status === 'on_hold' ? 'Edits requested'
-        : ({ pending_check: 'Your check', pending_verify: 'Your verification', pending_approval: 'Your approval' })[p.status] || 'Review');
-    return `<div class="card"><header><h2>Pay Notes waiting on you</h2></header><div class="card-body tight">
-      <table class="data"><thead><tr><th>Pay Note</th><th>Approval note</th><th>Vendor</th><th>Type</th><th class="right">Amount</th><th>Needs</th></tr></thead>
-      <tbody>${payNotes.map((p) => `<tr class="clickable" data-inbox-pn="${p.id}">
-        <td class="mono nowrap">${esc(shortNo(p.pay_note_no))}</td><td class="mono nowrap">${esc(p.note_no || '')}</td>
-        <td>${esc(p.selected_vendor || '—')}</td><td>${esc(KIND_LABEL[p.kind])}</td>
-        <td class="num">${money(p.amount_payable)}</td><td><b>${esc(action(p))}</b></td></tr>`).join('')}
-      ${closures.map((c) => `<tr class="clickable" data-inbox-closure="${c.id}">
-        <td>—</td><td class="mono nowrap">${esc(c.note_no || '')}</td><td>${esc(c.selected_vendor || '—')}</td>
-        <td>Closure</td><td></td><td><span class="badge hold">${esc(c.needs || 'Closure sign-off')}</span></td></tr>`).join('')}
-      </tbody></table></div></div>`;
-  }
-
-  function wireInbox() {
-    view().querySelectorAll('[data-inbox-pn]').forEach((tr) => tr.addEventListener('click', () => go(`#paynote/${tr.dataset.inboxPn}`)));
-    view().querySelectorAll('[data-inbox-closure]').forEach((tr) => tr.addEventListener('click', () => go(`#paynotes/${tr.dataset.inboxClosure}`)));
-  }
-
-  async function inboxCount() {
-    const { pay_notes: payNotes, closures } = await api.get('/paynotes/inbox');
-    return payNotes.length + closures.length;
-  }
-
-  return { renderList, renderNotePayments, renderPayNote, inboxSection, wireInbox, inboxCount };
+  return { renderList, renderNotePayments, renderPayNote };
 }
