@@ -1,9 +1,21 @@
 import express from 'express';
 import { many, one } from '../db.js';
-import { wrap, httpError, requireAuth } from '../middleware.js';
+import { wrap, httpError, requireAuth, requireRole, audit } from '../middleware.js';
+import { outboxSummary, retryFailed } from '../integrations/reqflow-writeback.js';
 
 const router = express.Router();
 router.use(requireAuth);
+
+// Updates sent to Reqflow as approval notes progress (ALLOW_REQFLOW_EDITS).
+router.get('/reqflow/outbox', requireRole('admin'), wrap(async (req, res) => {
+  res.json(await outboxSummary());
+}));
+
+router.post('/reqflow/outbox/retry', requireRole('admin'), wrap(async (req, res) => {
+  const result = await retryFailed();
+  await audit(req, { action: 'reqflow_retry', entity: 'reqflow_outbox', detail: result });
+  res.json({ ...result, summary: await outboxSummary() });
+}));
 
 router.get('/siteerp/vendors', wrap(async (req, res) => {
   const q = String(req.query.q || '').trim().slice(0, 120);

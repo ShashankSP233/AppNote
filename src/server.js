@@ -17,6 +17,7 @@ import accountsRoutes from './routes/accounts.js';
 import documentRoutes from './routes/documents.js';
 import integrationRoutes from './routes/integrations.js';
 import { startMonthlyLearningScheduler } from './extraction-learning.js';
+import { startReqflowSender } from './integrations/reqflow-writeback.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -153,6 +154,9 @@ const server = app.listen(PORT, HOST, () => {
   console.log(`Approval Note Generator v0.2 listening on ${address}`);
   startMonthlyLearningScheduler();
   console.log('Quotation learning is scheduled for the first Saturday monthly at 12:00 a.m. IST.');
+  console.log(startReqflowSender()
+    ? 'Reqflow updates are on (ALLOW_REQFLOW_EDITS): requisitions follow their approval notes.'
+    : 'Reqflow updates are off (ALLOW_REQFLOW_EDITS is not true).');
   healthCheck().then((db) => {
     if (db.ok) console.log(`Database connected: ${db.database}`);
     else console.error(`Database is not reachable: ${db.error}\nCheck APPNOTE_DB_URL and PostgreSQL availability. To create missing AppNote tables, run "npm run db:init"; do not use "npm run db:reset" on a database that contains data.`);

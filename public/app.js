@@ -3378,6 +3378,8 @@ const DECIDED = { approved: 'Approved', rejected: 'Rejected', on_hold: 'Put on h
 /** One sentence per action. Unknown actions fall back to their code, humanised. */
 const AUDIT_LABEL = {
   note_created: 'Created the note',
+  reqflow_sent: (d) => `Reqflow: ${d.what}${d.changed === false && d.reason ? ` (no change: ${d.reason})` : ''}`,
+  reqflow_failed: (d) => `Reqflow did not accept: ${d.what}${quoted(d.error)}`,
   note_updated: 'Changed the details',
   note_submitted: 'Submitted the note for approval',
   note_resumed: 'Resumed the note',
@@ -3921,7 +3923,7 @@ async function renderMasters(tab) {
       <header><h2>Projects from Reqflow</h2><span class="spacer"></span>${info('Projects come from Reqflow. A note takes its project from the requisition it is raised against.')}</header>
       <div class="card-body tight" id="project-list"></div>
     </div>`,
-    requisitions: () => `<div class="card">
+    requisitions: () => `<div id="reqflow-outbox" class="mb-3"></div><div class="card">
       <header><h2>Recent Reqflow requisitions</h2><span class="spacer"></span><span class="muted text-sm">The 20 most recently changed</span></header>
       <div class="card-body tight">
         ${requisitions.length ? `<table class="data"><thead><tr><th>Number</th><th>Raised</th><th>Purpose</th><th>Status</th></tr></thead>
@@ -3942,6 +3944,7 @@ async function renderMasters(tab) {
   ${bodies[active]()}`;
 
   if (active === 'people') wireUsers();
+  if (active === 'requisitions') mountReqflowOutbox(el('reqflow-outbox'));
   if (active === 'vendors') {
     const list = mountList(el('vendor-list'), {
       label: 'vendors',
@@ -3975,6 +3978,46 @@ async function renderMasters(tab) {
       ],
     }).set(projects);
   }
+}
+
+/*
+ * What AppNote has sent to Reqflow as notes progress (ALLOW_REQFLOW_EDITS):
+ * counts, anything that would not go through, and a retry.
+ */
+
+async function mountReqflowOutbox(container) {
+  if (!container) return;
+  const draw = (summary) => {
+    container.innerHTML = `<div class="card">
+      <header><h2>Updates to Reqflow</h2><span class="spacer"></span>
+        ${statusChip(summary.enabled ? 'On' : 'Off', summary.enabled ? 'approved' : 'draft')}</header>
+      <div class="card-body">
+        <p class="muted text-sm m-0">${summary.enabled
+          ? 'As approval notes progress, their requisitions in Reqflow get the note number, a status update for each stage, and are marked completed after the final approval.'
+          : 'Switched off. Set ALLOW_REQFLOW_EDITS=true in the server settings and restart to send updates to Reqflow.'}</p>
+        <dl class="kv-inline">
+          <div><dt>Sent</dt><dd>${summary.sent}</dd></div>
+          <div><dt>Waiting</dt><dd>${summary.pending}</dd></div>
+          <div><dt>Failed</dt><dd>${summary.failed}</dd></div>
+        </dl>
+        ${summary.problems.length ? `<table class="data fit mt-3"><thead><tr><th>Note</th><th>Update</th><th>Problem</th><th class="shrink">Tries</th></tr></thead>
+          <tbody>${summary.problems.map((p) => `<tr>
+            <td class="mono nowrap">${p.note_id ? `<a href="#notes/${p.note_id}/workflow">${esc(p.note_no || '#' + p.note_id)}</a>` : esc(p.note_no || '—')}</td>
+            <td>${esc(p.label || p.action)}</td>
+            <td class="text-sm">${statusChip(p.status === 'failed' ? 'Failed' : 'Retrying', p.status === 'failed' ? 'rejected' : 'on_hold')} ${esc(p.last_error || '')}</td>
+            <td class="num">${p.attempts}</td></tr>`).join('')}</tbody></table>` : ''}
+        ${summary.failed && summary.enabled ? '<button class="btn mt-3" id="reqflow-retry">Retry failed updates</button>' : ''}
+      </div></div>`;
+    el('reqflow-retry')?.addEventListener('click', async () => {
+      try {
+        const result = await api.post('/integrations/reqflow/outbox/retry', {});
+        toast(`${result.sent} sent, ${result.failed} still failing.`, result.failed ? 'bad' : 'good');
+        draw(result.summary);
+      } catch (error) { showError(error); }
+    });
+  };
+  try { draw(await api.get('/integrations/reqflow/outbox')); }
+  catch (error) { container.innerHTML = `<div class="notice amber">Could not load the Reqflow updates: ${esc(error.message)}</div>`; }
 }
 
 // ---------------------------------------------------------------------------

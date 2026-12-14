@@ -25,7 +25,7 @@ function safeDatabaseTarget(connectionString) {
 }
 
 const TABLES = [
-  'app_sessions',
+  'app_sessions', 'reqflow_outbox',
   'extraction_learning_runs', 'extraction_learning_weights', 'quotation_extraction_feedback',
   'vendor_reviews',
   'source_vendors', 'source_requisition_items', 'source_requisitions', 'source_sites', 'source_projects',
