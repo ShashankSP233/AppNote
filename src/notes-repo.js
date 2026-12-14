@@ -548,7 +548,9 @@ export async function listNotes({
       SELECT 1 FROM workflow_steps w
        WHERE w.note_id = n.id
          AND (w.assignee_id = ${param(Number(assignedTo))}
-           OR (w.assignee_id IS NULL AND w.step_type = ANY(${param(roleStages)}::text[])))
+           OR (w.assignee_id IS NULL AND w.step_type = ANY(${param(roleStages)}::text[]))
+           -- Any Accounts user may take an Accounts step (see stepOpenTo).
+           OR (w.step_type = 'accounts' AND ${param(assignedRole || '')}::text = 'accounts'))
          AND w.decision = 'pending'
          AND w.step_order = (
            SELECT MIN(open_step.step_order) FROM workflow_steps open_step

@@ -1276,7 +1276,8 @@ const openApprovalStages = (note) => {
 const userHasWorkflowStep = (note, stageTypes = openApprovalStages(note)) => state.user.role === 'admin'
   || note.steps.some((step) => stageTypes.includes(step.step_type)
     && REVIEW_ROLE[step.step_type] === state.user.role && step.decision === 'pending'
-    && (step.assignee_id == null || Number(step.assignee_id) === Number(state.user.id)));
+    // Any Accounts user may take an Accounts step, whoever it is named to.
+    && (step.assignee_id == null || Number(step.assignee_id) === Number(state.user.id) || step.step_type === 'accounts'));
 const editable = (note) => ['approved', 'pending_closure', 'closed'].includes(note.status) ? false
   : ['draft', 'on_hold', 'rejected'].includes(note.status)
     ? state.user.role === 'admin' || Number(note.prepared_by) === Number(state.user.id)
