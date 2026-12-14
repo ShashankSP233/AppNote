@@ -5,6 +5,7 @@
 // look and behave like the rest of AppNote.
 
 import { computePayNote } from '/shared/paynote-calc.js';
+import { mountList, filterChips } from './list-table.js';
 
 export function mountPayNotes(ctx) {
   const {
@@ -48,64 +49,63 @@ export function mountPayNotes(ctx) {
   // The list
   // ---------------------------------------------------------------------------
 
+  const PAYMENT_GROUPS = [
+    ['all', 'All'], ['not_started', 'Not started'], ['in_progress', 'In payment'],
+    ['fully_paid', 'Fully paid'], ['pending_closure', 'Closure sign-off'], ['closed', 'Closed'],
+  ];
+  const PAYMENT_ORDER = PAYMENT_GROUPS.map(([key]) => key);
+
   async function renderList() {
     loading();
     const { notes } = await api.get('/paynotes');
+    const filters = state.payFilters || (state.payFilters = { group: 'all', q: '' });
+
     view().innerHTML = `
-      <div class="toolbar">
-        <h1>Pay Notes</h1>
-        <div class="spacer"></div>
-        <select id="pn-filter">
-          <option value="">Open and closed</option>
-          <option value="approved">In payment</option>
-          <option value="pending_closure">Closure sign-off</option>
-          <option value="closed">Closed</option>
-        </select>
-        <input type="search" id="pn-search" placeholder="Search number, subject or vendor…">
+      ${pageHeader({
+        title: 'Pay Notes',
+        subtitle: 'Every fully approved note. Open one to raise its Pay Notes, follow their approval and payment, and close it once it is paid.',
+      })}
+      <div class="filter-bar">
+        <div id="pn-chips"></div>
+        <span class="spacer"></span>
+        <input type="search" id="pn-search" placeholder="Search number, subject or vendor…" aria-label="Search Pay Notes" value="${esc(filters.q)}">
       </div>
-      <p class="muted">Every fully approved note has a row here. Open one to raise its Pay Notes, follow their approval and payment, and close the note once it is paid.</p>
-      <div class="card"><div class="card-body tight" id="pn-list">${listTable(notes)}</div></div>`;
+      <div class="card"><div class="card-body tight" id="pn-list"></div></div>`;
 
-    const refresh = debounce(async () => {
-      const q = el('pn-search').value.trim();
-      const status = el('pn-filter').value;
-      const params = new URLSearchParams();
-      if (q) params.set('search', q);
-      if (status) params.set('status', status);
-      const result = await api.get(`/paynotes?${params}`);
-      el('pn-list').innerHTML = listTable(result.notes);
-      wireListRows();
-    }, 250);
-    el('pn-search').addEventListener('input', refresh);
-    el('pn-filter').addEventListener('change', refresh);
-    wireListRows();
-  }
+    const list = mountList(el('pn-list'), {
+      label: 'notes',
+      href: (note) => `#paynotes/${note.id}`,
+      empty: () => (filters.q || filters.group !== 'all'
+        ? emptyState('Nothing matches', 'Try another filter, or clear the search.', '', 'search')
+        : emptyState('No approved notes yet', 'A note appears here once its final approval is given.', '', 'doc')),
+      columns: [
+        { key: 'note_no', label: 'Approval note', cls: 'mono nowrap', cell: (note) => esc(note.note_no || `#${note.id}`) },
+        { key: 'subject', label: 'Subject', cls: 'cell-clip', cell: (note) => `<span class="ellipsis" title="${esc(note.subject || '')}">${esc(note.subject || '—')}</span>` },
+        { key: 'selected_vendor', label: 'Vendor', cell: (note) => `<span class="clip" title="${esc(note.selected_vendor || '')}">${esc(note.selected_vendor || '—')}</span>` },
+        { key: 'approved_at', label: 'Approved', cls: 'nowrap', defaultDir: 'desc', cell: (note) => fmtDate(note.approved_at) },
+        { key: 'approved_net', label: 'Approved net', cls: 'num', thCls: 'right', defaultDir: 'desc', sort: (note) => n(note.approved_net), cell: (note) => money(note.approved_net, 0) },
+        { key: 'paid', label: 'Paid', cls: 'num', thCls: 'right', defaultDir: 'desc', sort: (note) => n(note.paid), cell: (note) => money(note.paid, 0) },
+        { key: 'in_flight', label: 'In approval', cls: 'num', thCls: 'right', defaultDir: 'desc', sort: (note) => n(note.in_flight), cell: (note) => (n(note.in_flight) ? money(note.in_flight, 0) : '—') },
+        { key: 'balance', label: 'Balance', cls: 'num', thCls: 'right', defaultDir: 'desc', sort: (note) => n(note.balance), cell: (note) => money(note.balance, 0) },
+        { key: 'pay_note_count', label: 'Pay Notes', cls: 'center', thCls: 'center', defaultDir: 'desc', sort: (note) => n(note.pay_note_count), cell: (note) => note.pay_note_count },
+        { key: 'payment', label: 'Payment', sort: (note) => PAYMENT_ORDER.indexOf(note.payment_status?.key), cell: (note) => paymentBadge(note.payment_status) },
+      ],
+    });
 
-  function wireListRows() {
-    view().querySelectorAll('tr[data-note]').forEach((tr) => tr.addEventListener('click', () => go(`#paynotes/${tr.dataset.note}`)));
-  }
-
-  function listTable(notes) {
-    if (!notes.length) {
-      return '<div class="empty"><h3>No approved notes yet</h3><p>A note appears here once its final approval is given.</p></div>';
-    }
-    return `<table class="data">
-      <thead><tr><th>Approval note</th><th>Subject</th><th>Vendor</th><th>Approved</th>
-        <th class="right">Approved net</th><th class="right">Paid</th><th class="right">In flight</th>
-        <th class="right">Balance</th><th class="center">Pay Notes</th><th>Payment</th></tr></thead>
-      <tbody>${notes.map((note) => `
-        <tr data-note="${note.id}" class="clickable">
-          <td class="mono nowrap">${esc(note.note_no || `#${note.id}`)}</td>
-          <td>${esc(truncate(note.subject, 60))}</td>
-          <td>${esc(note.selected_vendor || '—')}</td>
-          <td class="nowrap">${fmtDate(note.approved_at)}</td>
-          <td class="num">${money(note.approved_net, 0)}</td>
-          <td class="num">${money(note.paid, 0)}</td>
-          <td class="num">${note.in_flight ? money(note.in_flight, 0) : '—'}</td>
-          <td class="num">${money(note.balance, 0)}</td>
-          <td class="center">${note.pay_note_count}</td>
-          <td>${paymentBadge(note.payment_status)}</td>
-        </tr>`).join('')}</tbody></table>`;
+    const apply = () => {
+      const q = filters.q.toLowerCase();
+      const base = notes.filter((note) => !q || [note.note_no, note.subject, note.selected_vendor].filter(Boolean).join(' ').toLowerCase().includes(q));
+      const groups = PAYMENT_GROUPS.map(([key, label]) => ({ key, label, count: key === 'all' ? base.length : base.filter((note) => note.payment_status?.key === key).length }))
+        .filter((g) => g.key === 'all' || g.count || g.key === filters.group);
+      el('pn-chips').innerHTML = filterChips(groups, filters.group, 'Payment');
+      list.set(filters.group === 'all' ? base : base.filter((note) => note.payment_status?.key === filters.group));
+    };
+    el('pn-chips').addEventListener('click', (event) => {
+      const chip = event.target.closest('[data-chip]');
+      if (chip) { filters.group = chip.dataset.chip; apply(); }
+    });
+    el('pn-search').addEventListener('input', debounce((event) => { filters.q = event.target.value.trim(); apply(); }, 150));
+    apply();
   }
 
   // ---------------------------------------------------------------------------
@@ -120,15 +120,15 @@ export function mountPayNotes(ctx) {
     const isPreparer = isAdmin() || isMe(note.prepared_by);
 
     view().innerHTML = `
-      <div class="toolbar">
-        <button class="btn ghost" id="back-list">← Pay Notes</button>
-        <h1 class="m-0">${esc(note.note_no || `Note #${note.id}`)}</h1>
-        ${paymentBadge(summary.status)}
-        <div class="spacer"></div>
-        <button class="btn" id="open-note">Open approval note</button>
-        <button class="btn" id="download-bundle">Print bundle (note + Pay Notes)</button>
-      </div>
-      <p><b>${esc(note.vendor_name || '—')}</b> · ${esc(note.subject || '')}</p>
+      ${pageHeader({
+        back: { href: '#paynotes', label: 'Pay Notes' },
+        title: note.note_no || `Note #${note.id}`,
+        status: paymentBadge(summary.status),
+        subtitle: note.subject || '',
+        meta: [note.vendor_name ? `<b>${esc(note.vendor_name)}</b>` : '', note.project_name ? esc(note.project_name) : ''],
+        actions: `<button class="btn" id="open-note">Open approval note</button>
+          <button class="btn" id="download-bundle" title="The approval note followed by every Pay Note, as one PDF">Download bundle</button>`,
+      })}
       ${!note.in_payment_phase ? '<div class="notice warn">This note is not fully approved yet. Pay Notes can be raised once its final approval is given.</div>' : ''}
 
       <div class="card"><div class="figures">
@@ -162,18 +162,17 @@ export function mountPayNotes(ctx) {
               <td class="num">${m.paid ? money(m.paid) : '—'}</td>
               <td class="shrink">${data.can_raise && m.id ? `<button class="btn small ${m.pay_notes.length ? '' : 'primary'}" data-raise="${m.id}">Raise Pay Note</button>` : ''}</td>
             </tr>`).join('')}</tbody></table>`
-            : '<div class="empty"><p>The approval note has no payment schedule. Use “Raise unscheduled Pay Note”.</p></div>'}
+            : emptyState('No payment schedule', data.can_raise ? 'The approval note has none. Use “Raise unscheduled Pay Note” above.' : 'The approval note has none.', '', 'doc')}
         </div>
       </div>
 
       <div class="card">
-        <header><h2>Pay Notes</h2></header>
+        <header><h2>Pay Notes</h2><span class="spacer"></span><span class="muted text-sm">${summary.pay_notes.length || 'None'} raised</span></header>
         <div class="card-body tight">${payNotesTable(summary.pay_notes)}</div>
       </div>
 
       ${closureCard(data)}`;
 
-    el('back-list').addEventListener('click', () => go('#paynotes'));
     el('open-note').addEventListener('click', () => go(`#notes/${note.id}/workflow`));
     el('download-bundle').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/notes/${note.id}/bundle`, `Approval-Note-${note.id}-with-Pay-Notes.pdf`));
     view().querySelectorAll('tr[data-pay-note]').forEach((tr) => tr.addEventListener('click', () => go(`#paynote/${tr.dataset.payNote}`)));
@@ -234,7 +233,7 @@ export function mountPayNotes(ctx) {
   }
 
   function payNotesTable(list) {
-    if (!list.length) return '<div class="empty"><p>No Pay Notes raised yet.</p></div>';
+    if (!list.length) return emptyState('No Pay Notes raised yet', 'Raise one against a milestone of the schedule above.', '', 'doc');
     return `<table class="data">
       <thead><tr><th>Pay Note</th><th>Date</th><th>Type</th><th>Description</th><th class="right">To pay</th>
         <th class="right">Paid</th><th>Status</th><th>Original invoice</th></tr></thead>
@@ -293,7 +292,13 @@ export function mountPayNotes(ctx) {
       [!awaited.length, awaited.length ? `Original invoice awaited for ${awaited.map((p) => `<a href="#paynote/${p.id}">${esc(shortNo(p.pay_note_no))}</a>`).join(', ')}.` : 'Original invoices received for every invoice Pay Note.'],
       [!owed, owed ? `₹${money(ledger.balance)} is still unpaid${ledger.gst_hold_outstanding ? `, including ₹${money(ledger.gst_hold_outstanding)} of GST on hold` : ''}: closing now records a short-close.` : 'Nothing is left to pay.'],
     ];
-    const list = `<ul class="checklist">${checks.map(([ok, label]) => `<li class="${ok ? 'ok' : 'todo'}">${ok ? '✓' : '•'} ${label}</li>`).join('')}</ul>`;
+    const titles = ['Pay Notes finished', 'Original invoices in', 'Fully paid'];
+    let current = false;
+    const list = stepper(checks.map(([ok, label], index) => {
+      const state = ok ? 'done' : current ? 'todo' : 'current';
+      if (!ok) current = true;
+      return { label: titles[index], who: label, state, word: ok ? 'Done' : index === 2 ? 'Short-close' : 'To do' };
+    }));
     if (!data.can_close_role) {
       return `<div class="card"><header><h2>Closing the approval note</h2></header><div class="card-body">
         ${list}<p class="muted">Accounts closes the note once the payments are complete and the original invoices are in.</p></div></div>`;
@@ -306,13 +311,17 @@ export function mountPayNotes(ctx) {
     </div></div>`;
   }
 
+  /** Who signs off the closure, and where each stands. */
   function closureTimeline(steps) {
-    return `<ul class="timeline">${steps.map((step) => `<li>
-      <span class="dot ${step.decision}"></span>
-      <div class="what"><b>${esc(CLOSURE_LABEL[step.step_type] || step.step_type)}</b> — ${esc(step.assignee_name || 'anyone holding the role')}
-        <span class="badge ${step.decision === 'approved' ? 'approved' : step.decision === 'rejected' ? 'rejected' : 'pending'}">${step.decision === 'pending' ? 'waiting' : step.decision}</span>
-        ${step.comments ? `<div class="muted">${esc(step.comments)}</div>` : ''}
-        <div class="when">${step.decided_at ? fmtDateTime(step.decided_at) : ''}</div></div></li>`).join('')}</ul>`;
+    const firstOpen = steps.find((step) => step.decision === 'pending');
+    return stepper(steps.map((step) => ({
+      label: CLOSURE_LABEL[step.step_type] || humanize(step.step_type),
+      who: esc(step.assignee_name || 'Anyone holding the role'),
+      state: stepState(step.decision, step === firstOpen),
+      word: step.decision === 'approved' ? 'Signed off' : undefined,
+      when: step.decided_at ? fmtDateTime(step.decided_at) : '',
+      note: step.comments || '',
+    })));
   }
 
   function wireClosure(data) {

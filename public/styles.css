@@ -1231,15 +1231,7 @@ ul.checklist li.todo { color: #8a5a00; font-weight: 600; }
 .dash-kind { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .3px; }
 .dash-empty { margin: 0; padding: 22px 16px; color: var(--muted); }
 .age { color: var(--ink-2, var(--ink)); }
-.dash-filters { display: flex; gap: 4px; flex-wrap: wrap; }
-.dash-filter {
-  border: 1px solid var(--line); background: var(--paper); color: var(--ink);
-  border-radius: 999px; padding: 4px 11px; font-size: 12.5px; cursor: pointer;
-}
-.dash-filter .count { color: var(--muted); margin-left: 2px; }
-.dash-filter:hover { background: var(--band); }
-.dash-filter.active { background: var(--primary); border-color: var(--primary); color: #fff; }
-.dash-filter.active .count { color: #c9d6ec; }
+.dash-filters { gap: 6px; }
 @media (max-width: 1100px) {
   .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dash-grid { grid-template-columns: 1fr; }
@@ -1554,6 +1546,73 @@ tr.pn-line-more[hidden] { display: none; }
 table.data.fit { min-width: 0; }
 table.data.fit td.num { white-space: nowrap; }
 .pn-lines-table td:nth-child(2) { min-width: 190px; }
+
+/* --- Phase 4: lists -------------------------------------------------------- */
+
+.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin-bottom: var(--s3); }
+.filter-bar .spacer { margin-left: auto; }
+.filter-bar > :first-child { min-width: 0; max-width: 100%; }
+.filter-bar select { width: auto; min-width: 180px; }
+.filter-bar input[type=search] { width: 280px; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s;
+}
+.chip:hover { border-color: var(--line-input); color: var(--ink); }
+.chip:focus-visible { outline: none; box-shadow: var(--focus); }
+.chip.active { border-color: var(--primary); background: var(--primary); color: #fff; }
+.chip-count { min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--band); color: var(--muted); font-size: 11px; font-weight: 600; line-height: 17px; text-align: center; }
+.chip.active .chip-count { background: rgba(255, 255, 255, .2); color: #fff; }
+
+.sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+.sort-btn:hover { color: var(--ink); }
+.sort-btn:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 3px; }
+.sort-mark { color: var(--line-input); font-size: 11px; }
+.sort-btn.active { color: var(--primary); }
+.sort-btn.active .sort-mark { color: var(--primary); }
+th.right .sort-btn { flex-direction: row-reverse; }
+
+tr.clickable:focus-visible { outline: none; box-shadow: inset 3px 0 0 var(--primary); background: var(--band); }
+
+.pager { display: flex; align-items: center; justify-content: flex-end; gap: var(--s2); padding: 10px 18px; border-top: 1px solid var(--line-2); font-size: var(--fs-sm); }
+.pager .muted { margin-right: auto; }
+
+.clip { display: block; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+a.tab { text-decoration: none; }
+
+@media (max-width: 760px) {
+  .filter-bar input[type=search], .filter-bar select { width: 100%; }
+  .filter-bar .spacer { display: none; }
+  .filter-bar > :first-child { flex: 1 1 100%; }
+  .chips { flex-wrap: nowrap; overflow-x: auto; width: 100%; padding-bottom: 2px; }
+  .chip { flex: none; }
+}
 
 /* --- Layout utilities ----------------------------------------------------
    Last in the file so a utility beats the component it sits on. */

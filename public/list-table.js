@@ -1,0 +1,114 @@
+// Lists that sort, filter and page in the browser, shared by the Approval
+// notes and Pay Notes screens. The screen owns the rows and the filters; this
+// draws the table, keeps the sort and the page, and opens a row on click.
+
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[c]));
+
+const collator = new Intl.Collator('en-IN', { numeric: true, sensitivity: 'base' });
+
+/** Compares two sort values: blanks last, numbers as numbers, text naturally. */
+function compare(a, b) {
+  const blankA = a === null || a === undefined || a === '';
+  const blankB = b === null || b === undefined || b === '';
+  if (blankA || blankB) return blankA === blankB ? 0 : blankA ? 1 : -1;
+  if (typeof a === 'number' && typeof b === 'number') return a - b;
+  return collator.compare(String(a), String(b));
+}
+
+/**
+ * Mounts a list in `root`.
+ *   columns: [{ key, label, cell(row) → html, sort(row) → value | false, cls, thCls, defaultDir }]
+ *   href(row): where a click on the row goes
+ *   empty(): html shown when no row passes the filters
+ *   pageSize: rows per page (a pager appears past it)
+ *   sort: { key, dir } to start with; none keeps the order given
+ * Returns { set(rows) } to redraw with new rows; the page goes back to 1.
+ */
+export function mountList(root, { columns, href, empty, pageSize = 50, sort = null, label = 'rows' }) {
+  let rows = [];
+  let page = 0;
+  let sortKey = sort?.key || null;
+  let sortDir = sort?.dir || 'asc';
+
+  const sorted = () => {
+    if (!sortKey) return rows;
+    const column = columns.find((c) => c.key === sortKey);
+    const value = typeof column?.sort === 'function' ? column.sort : (row) => row[sortKey];
+    const sign = sortDir === 'asc' ? 1 : -1;
+    return rows.map((row, index) => ({ row, index, v: value(row) }))
+      .sort((a, b) => {
+        const blankA = a.v === null || a.v === undefined || a.v === '';
+        const blankB = b.v === null || b.v === undefined || b.v === '';
+        if (blankA !== blankB) return blankA ? 1 : -1; // blanks stay last either way
+        return sign * compare(a.v, b.v) || a.index - b.index;
+      })
+      .map((x) => x.row);
+  };
+
+  const head = () => `<thead><tr>${columns.map((c) => {
+    const sortable = c.sort !== false;
+    const active = sortKey === c.key;
+    const aria = active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
+    return `<th class="${c.thCls || c.cls || ''}" ${sortable ? `aria-sort="${aria}"` : ''}>${sortable
+      ? `<button class="sort-btn ${active ? 'active' : ''}" type="button" data-sort="${c.key}">${esc(c.label)}<span class="sort-mark" aria-hidden="true">${active ? (sortDir === 'asc' ? '↑' : '↓') : '↕'}</span></button>`
+      : esc(c.label)}</th>`;
+  }).join('')}</tr></thead>`;
+
+  const draw = () => {
+    if (!rows.length) { root.innerHTML = empty(); return; }
+    const all = sorted();
+    const pages = Math.ceil(all.length / pageSize);
+    page = Math.min(page, pages - 1);
+    const shown = all.slice(page * pageSize, (page + 1) * pageSize);
+    root.innerHTML = `<table class="data list-table">${head()}<tbody>${shown.map((row) => {
+      const link = href?.(row);
+      return `<tr ${link ? `class="clickable" data-href="${esc(link)}" tabindex="0"` : ''}>${columns.map((c) => `<td class="${c.cls || ''}">${c.cell(row)}</td>`).join('')}</tr>`;
+    }).join('')}</tbody></table>
+    ${pages > 1 ? `<div class="pager">
+      <span class="muted">${page * pageSize + 1}–${Math.min(all.length, (page + 1) * pageSize)} of ${all.length} ${esc(label)}</span>
+      <button class="btn small" type="button" data-page="-1" ${page === 0 ? 'disabled' : ''}>Previous</button>
+      <button class="btn small" type="button" data-page="1" ${page >= pages - 1 ? 'disabled' : ''}>Next</button>
+    </div>` : ''}`;
+  };
+
+  root.addEventListener('click', (event) => {
+    const sortButton = event.target.closest('[data-sort]');
+    if (sortButton) {
+      const key = sortButton.dataset.sort;
+      if (sortKey === key) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+      else { sortKey = key; sortDir = columns.find((c) => c.key === key)?.defaultDir || 'asc'; }
+      page = 0;
+      draw();
+      root.querySelector(`[data-sort="${key}"]`)?.focus();
+      return;
+    }
+    const pageButton = event.target.closest('[data-page]');
+    if (pageButton) {
+      page += Number(pageButton.dataset.page);
+      draw();
+      root.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      return;
+    }
+    if (event.target.closest('a, button, input, select')) return;
+    const tr = event.target.closest('tr[data-href]');
+    if (tr) location.hash = tr.dataset.href;
+  });
+  root.addEventListener('keydown', (event) => {
+    const tr = event.target.closest?.('tr[data-href]');
+    if (tr && event.key === 'Enter') location.hash = tr.dataset.href;
+  });
+
+  return {
+    set(next) { rows = next; page = 0; draw(); },
+  };
+}
+
+/**
+ * A row of filter chips with counts. options: [{ key, label, count }].
+ * The active one is pressed; wire clicks through data-chip.
+ */
+export const filterChips = (options, active, name = 'Filter') => `<div class="chips" role="group" aria-label="${esc(name)}">${options.map((o) => `
+  <button class="chip ${o.key === active ? 'active' : ''}" type="button" data-chip="${esc(o.key)}" aria-pressed="${o.key === active}">
+    ${esc(o.label)}${o.count !== undefined ? `<span class="chip-count">${o.count}</span>` : ''}</button>`).join('')}</div>`;

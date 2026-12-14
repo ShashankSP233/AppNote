@@ -117,9 +117,9 @@ export function mountDashboard(ctx) {
     const keys = filtersFor(state.user.role);
     const shown = notes.filter(FILTERS[filter].test).sort((a, b) => (b.days ?? -1) - (a.days ?? -1));
     return `<div class="card"><header><h2>Approval notes</h2><span class="spacer"></span>
-        <div class="dash-filters" role="group" aria-label="Show">${keys.map((key) => {
+        <div class="chips dash-filters" role="group" aria-label="Show">${keys.map((key) => {
           const count = notes.filter(FILTERS[key].test).length;
-          return `<button type="button" class="dash-filter ${key === filter ? 'active' : ''}" data-filter="${key}" aria-pressed="${key === filter}">${esc(FILTERS[key].label)} <span class="count">${count}</span></button>`;
+          return `<button type="button" class="chip dash-filter ${key === filter ? 'active' : ''}" data-filter="${key}" aria-pressed="${key === filter}">${esc(FILTERS[key].label)} <span class="chip-count">${count}</span></button>`;
         }).join('')}</div></header>
       <div class="card-body tight">${shown.length ? `
         <table class="data"><thead><tr><th>Note</th><th>Subject</th><th>Project</th><th class="right">Value</th><th>Stage</th><th class="right">At stage</th><th>Prepared by</th></tr></thead>
@@ -203,10 +203,10 @@ export function mountDashboard(ctx) {
           : 'Approval notes and Pay Notes appear here when they reach you.',
         actions: '<button class="btn" id="inbox-refresh">Refresh</button>',
       })}
-      ${kinds.length > 1 ? `<div class="dash-filters mb-3" role="group" aria-label="Show">${['all', ...kinds].map((k) => {
+      ${kinds.length > 1 ? `<div class="chips dash-filters mb-3" role="group" aria-label="Show">${['all', ...kinds].map((k) => {
         const count = k === 'all' ? items.length : items.filter((i) => i.kind === k).length;
         const label = k === 'all' ? 'All' : `${KIND[k]}s`;
-        return `<button type="button" class="dash-filter ${k === inboxKind ? 'active' : ''}" data-kind="${esc(k)}" aria-pressed="${k === inboxKind}">${esc(label)} <span class="count">${count}</span></button>`;
+        return `<button type="button" class="chip dash-filter ${k === inboxKind ? 'active' : ''}" data-kind="${esc(k)}" aria-pressed="${k === inboxKind}">${esc(label)} <span class="chip-count">${count}</span></button>`;
       }).join('')}</div>` : ''}
       <div class="card">${shown.length ? `
         <ul class="queue" aria-label="Waiting on you">${shown.map((item) => `
