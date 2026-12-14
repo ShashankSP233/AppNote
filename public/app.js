@@ -9,7 +9,7 @@
 import { mountPayNotes } from './paynotes.js';
 import { mountDashboard } from './dashboard.js';
 import { pdfViewer, mountPdfViewer } from './pdf-viewer.js';
-import { mountList, filterChips } from './list-table.js';
+import { mountList, filterChips, downloadCsv, csvNumber, csvDate, today } from './list-table.js';
 
 /**
  * The button behind a change that is being saved: the one pressed, or the
@@ -781,6 +781,20 @@ async function loadAllNotes() {
 /** Text that a search matches against. */
 const haystack = (...parts) => parts.filter(Boolean).join(' ').toLowerCase();
 
+/** The notes list as a spreadsheet: raw figures, so Excel can add them up. */
+const NOTE_EXPORT_COLUMNS = [
+  { label: 'Note number', value: (n) => n.note_no || `#${n.id}` },
+  { label: 'Requisition', value: (n) => n.requisition_no },
+  { label: 'Date', value: (n) => csvDate(n.note_date) },
+  { label: 'Subject', value: (n) => n.subject },
+  { label: 'Project', value: (n) => n.project_name },
+  { label: 'Vendor', value: (n) => n.selected_vendor },
+  { label: 'Value (₹)', value: (n) => csvNumber(n.basic_amount) },
+  { label: 'Quotations', value: (n) => csvNumber(n.quotation_count) },
+  { label: 'Status', value: (n) => (n.edit_request_pending ? 'Edits required' : STATUS_LABEL[n.status] || humanize(n.status)) },
+  { label: 'Prepared by', value: (n) => n.preparer_name },
+];
+
 async function renderList() {
   loading('Loading approval notes…');
 
@@ -804,6 +818,7 @@ async function renderList() {
         ${projects.map((p) => `<option ${p === filters.project ? 'selected' : ''}>${esc(p)}</option>`).join('')}
       </select>` : ''}
       <input type="search" id="search" placeholder="Search number, subject, vendor…" aria-label="Search notes" value="${esc(filters.q)}">
+      <button class="btn list-export" type="button" id="export-notes" title="Download the notes shown, for Excel">${icon('download')} Export</button>
     </div>
     <div class="card">
       <div class="card-body tight" id="list-body"></div>
@@ -851,6 +866,11 @@ async function renderList() {
   el('note-project')?.addEventListener('change', (event) => { filters.project = event.target.value; apply(); });
   el('search').addEventListener('input', debounce((event) => { filters.q = event.target.value.trim(); apply(); }, 150));
   el('new-note')?.addEventListener('click', newNoteDialog);
+  el('export-notes').addEventListener('click', () => {
+    const rows = list.rows();
+    if (!rows.length) { toast('No notes to export: clear the filters first.', 'bad'); return; }
+    downloadCsv(`approval-notes-${today()}.csv`, NOTE_EXPORT_COLUMNS, rows);
+  });
   el('list-body').addEventListener('click', (event) => {
     if (event.target.closest('#empty-new-note')) newNoteDialog();
     if (event.target.closest('#clear-filters')) {
@@ -3239,7 +3259,154 @@ function workflowTab(note) {
       <div class="card-body">${workflowProgress(note)}</div>
     </div>
     <div id="decision-panel">${noteDecisionCard(note)}</div>
+  </div>
+  <div class="mt-4" id="note-history"></div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Change history: what the audit log recorded, as plain sentences.
+// ---------------------------------------------------------------------------
+
+const stageName = (stage) => STAGE_LABEL[stage] || humanize(stage);
+const quoted = (text) => (text ? ` — “${truncate(String(text), 160)}”` : '');
+const DECIDED = { approved: 'Approved', rejected: 'Rejected', on_hold: 'Put on hold' };
+
+/** One sentence per action. Unknown actions fall back to their code, humanised. */
+const AUDIT_LABEL = {
+  note_created: 'Created the note',
+  note_updated: 'Changed the details',
+  note_submitted: 'Submitted the note for approval',
+  note_resumed: 'Resumed the note',
+  note_resubmitted_after_edits: 'Resubmitted the note after edits',
+  note_closed: (d) => `Closed the note${d.short_closed ? ` short by ${money(d.short_closed)}` : ''}${quoted(d.reason)}`,
+  edits_requested: (d) => `Asked the preparer for edits${quoted(d.request_text)}`,
+  admin_approved_all: (d) => `Approved on behalf of everyone remaining${quoted(d.reason)}`,
+  files_uploaded: (d) => `Uploaded ${d.count || ''} file${d.count === 1 ? '' : 's'}`,
+  quotation_added: 'Added a quotation',
+  quotation_updated: 'Changed a quotation',
+  quotation_revised: 'Recorded a revised offer',
+  quotation_reextracted: 'Read a quotation again',
+  quotation_items_updated: 'Changed the lines of a quotation',
+  quotation_extraction_previewed: 'Previewed a quotation reading',
+  quotation_confirmed: 'Confirmed a quotation',
+  quotation_deleted: 'Removed a quotation',
+  vendor_selected: 'Selected the vendor',
+  vendor_verified: 'Verified the vendor',
+  criteria_updated: 'Changed the comparison criteria',
+  items_updated: 'Changed the priced schedule',
+  items_from_quotation: 'Filled the priced schedule from the quotation',
+  milestones_updated: 'Changed the payment schedule',
+  accounts_updated: 'Changed the accounts details',
+  accounts_review_confirmed: 'Confirmed the accounts review',
+  tax_verified: 'Checked the tax on the lines',
+  document_viewed: 'Opened the note',
+  document_generated: 'Downloaded the note PDF',
+  pay_note_document_viewed: 'Opened a Pay Note',
+  pay_note_document_generated: 'Downloaded a Pay Note PDF',
+  package_generated: 'Downloaded the document pack',
+  bundle_generated: 'Downloaded the payment bundle',
+  pay_note_created: (d) => `Raised a Pay Note${d.milestone ? ` for “${truncate(d.milestone, 80)}”` : ''}`,
+  pay_note_updated: 'Changed a Pay Note',
+  pay_note_lines_updated: (d) => `Changed the lines of a Pay Note (${d.lines ?? 0} line${d.lines === 1 ? '' : 's'})`,
+  pay_note_accounts_updated: 'Changed the tax treatment of a Pay Note',
+  pay_note_accounts_verified: 'Verified a Pay Note for Accounts',
+  pay_note_submitted: 'Submitted a Pay Note for approval',
+  pay_note_resubmitted: 'Resubmitted a Pay Note',
+  pay_note_resumed: 'Resumed a Pay Note',
+  pay_note_edits_requested: (d) => `Asked for edits to a Pay Note${quoted(d.request_text)}`,
+  pay_note_files_uploaded: (d) => `Uploaded ${d.count || ''} file${d.count === 1 ? '' : 's'} to a Pay Note`,
+  pay_note_file_removed: (d) => `Removed ${d.file ? `“${truncate(d.file, 60)}”` : 'a file'} from a Pay Note`,
+  pay_note_cancelled: (d) => `Cancelled a Pay Note${quoted(d.reason)}`,
+  pay_note_deleted: (d) => `Deleted Pay Note ${d.pay_note_no || ''}`,
+  pay_note_payment_recorded: (d) => `Recorded a payment of ${money(d.amount)}${d.paid_on ? ` paid on ${fmtDate(d.paid_on)}` : ''}${d.utr ? `, UTR ${d.utr}` : ''}`,
+  pay_note_payment_removed: (d) => `Removed a payment of ${money(d.amount)}${d.utr ? `, UTR ${d.utr}` : ''}`,
+};
+
+function auditSentence(entry) {
+  const d = entry.detail || {};
+  const action = entry.action || '';
+  let match;
+  if ((match = action.match(/^(pay_note_decision|decision|closure)_(\w+)$/))) {
+    const what = { pay_note_decision: ' the Pay Note', decision: '', closure: ' the closure' }[match[1]];
+    return `${DECIDED[match[2]] || humanize(match[2])}${what}${d.stage ? ` as ${stageName(d.stage)}` : ''}${quoted(d.comments)}`;
+  }
+  const label = AUDIT_LABEL[action];
+  return typeof label === 'function' ? label(d) : label || humanize(action);
+}
+
+/** A value from a change, short enough for one line. */
+function auditValue(value) {
+  if (value === null || value === undefined || value === '') return '<i>blank</i>';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'number') return esc(value.toLocaleString('en-IN', { maximumFractionDigits: 2 }));
+  if (typeof value === 'object') return '<i>a list</i>';
+  if (/^\d{4}-\d{2}-\d{2}(T|$)/.test(value)) return esc(fmtDate(value));
+  return esc(truncate(String(value), 80));
+}
+
+function auditChanges(entry) {
+  const changes = Array.isArray(entry.detail?.changes) ? entry.detail.changes : [];
+  if (!changes.length) return '';
+  return `<ul class="history-changes">${changes.map((c) => {
+    if (Array.isArray(c.before) || Array.isArray(c.after)) {
+      const before = (c.before || []).length;
+      const after = (c.after || []).length;
+      return `<li>${esc(humanize(c.field))} changed${before !== after ? ` (${before} → ${after} lines)` : ''}</li>`;
+    }
+    return `<li>${esc(humanize(c.field))}: <span class="was">${auditValue(c.before)}</span> → ${auditValue(c.after)}</li>`;
+  }).join('')}</ul>`;
+}
+
+const HISTORY_SHOWN = 20;
+/** Reading and downloading change nothing: hidden unless asked for. */
+const VIEW_ACTIONS = new Set(['document_viewed', 'document_generated', 'pay_note_document_viewed',
+  'pay_note_document_generated', 'package_generated', 'bundle_generated', 'quotation_extraction_previewed']);
+
+/** The change history card, newest first and grouped by day. */
+function historyCard(all, { showAll = false, showViews = false } = {}) {
+  const views = all.filter((entry) => VIEW_ACTIONS.has(entry.action)).length;
+  const entries = showViews ? all : all.filter((entry) => !VIEW_ACTIONS.has(entry.action));
+  const list = showAll ? entries : entries.slice(0, HISTORY_SHOWN);
+  let day = '';
+  const rows = list.map((entry) => {
+    const thisDay = fmtDate(entry.created_at);
+    const heading = thisDay !== day ? `<li class="history-day">${esc(thisDay)}</li>` : '';
+    day = thisDay;
+    const time = new Date(entry.created_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    return `${heading}<li class="history-item">
+      <time datetime="${esc(entry.created_at)}">${esc(time)}</time>
+      <div><b>${esc(entry.user_name || 'System')}</b> <span>${esc(auditSentence(entry))}</span>${auditChanges(entry)}</div>
+    </li>`;
+  }).join('');
+  return `<div class="card history-card">
+    <header><h3>Change history</h3><span class="spacer"></span>
+      ${views ? `<label class="check-inline text-sm"><input type="checkbox" data-history-views ${showViews ? 'checked' : ''}> Include views and downloads (${views})</label>` : ''}</header>
+    <div class="card-body">${entries.length
+      ? `<ol class="history">${rows}</ol>${!showAll && entries.length > HISTORY_SHOWN
+        ? `<button class="btn small" type="button" data-history-all>Show all ${entries.length}</button>` : ''}`
+      : '<p class="muted">No changes recorded yet.</p>'}</div>
   </div>`;
+}
+
+/** Loads the history from `path` into `container`, after the rest of the page. */
+async function mountHistory(container, path) {
+  if (!container) return;
+  container.innerHTML = `<div class="card history-card"><header><h3>Change history</h3></header>
+    <div class="card-body"><p class="muted">Loading the history…</p></div></div>`;
+  try {
+    const { entries = [] } = await api.get(path);
+    if (!container.isConnected) return;
+    const options = { showAll: false, showViews: false };
+    const draw = () => {
+      container.innerHTML = historyCard(entries, options);
+      container.querySelector('[data-history-all]')?.addEventListener('click', () => { options.showAll = true; draw(); });
+      container.querySelector('[data-history-views]')?.addEventListener('change', (event) => { options.showViews = event.target.checked; draw(); });
+    };
+    draw();
+  } catch (error) {
+    if (container.isConnected) container.innerHTML = `<div class="card history-card"><header><h3>Change history</h3></header>
+      <div class="card-body"><p class="muted">The history could not be loaded: ${esc(error.message)}</p></div></div>`;
+  }
 }
 
 function workflowProgress(note) {
@@ -3312,7 +3479,10 @@ function workflowOtherActions(note, myTurn) {
           ? '<button class="mt-2 btn wide" id="resume-note">Put it back into the flow</button>' : ''}`;
 }
 
-WIRE.workflow = (note) => wireWorkflowActions(note);
+WIRE.workflow = (note) => {
+  wireWorkflowActions(note);
+  mountHistory(el('note-history'), `/notes/${note.id}/audit`);
+};
 
 function wireWorkflowActions(note) {
   const { currentStage } = workflowContext(note);
@@ -3711,7 +3881,7 @@ const payNotes = mountPayNotes({
   api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
   openModal, closeModal, downloadFile, STAGE_LABEL, STAGE_ROLE, signsAsSelf, debounce, truncate,
   refreshInboxCount, pdfViewer, mountPdfViewer, decisionPanel, decisionBar, wireDecision, stepper, stepState, daysSince, confirmDialog, statusChip, emptyState, pageHeader, readField, humanize,
-  info, icon, dropZone, wireDropZone, plainReadOnly,
+  info, icon, dropZone, wireDropZone, plainReadOnly, mountHistory,
 });
 
 const dashboard = mountDashboard({ api, esc, money, go, state, view, loading, showError, statusChip, emptyState, pageHeader, setInboxCount });

@@ -40,6 +40,31 @@ if (isProduction && !process.env.APPNOTE_DB_URL) {
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 
+// Browser protections. The policy names exactly what the page loads: its own
+// scripts and styles, the pdf.js worker, blob: links for downloads and the
+// print frame, and the PDFs shown in frames on the Quotations tab.
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "worker-src 'self' blob:",
+  "frame-src 'self' blob:",
+  "object-src 'self' blob:",
+  "frame-ancestors 'self'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join('; ');
+app.use((req, res, next) => {
+  res.set('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('X-Frame-Options', 'SAMEORIGIN');
+  res.set('Referrer-Policy', 'same-origin');
+  // Only once the site is served over HTTPS (secure cookies on).
+  if (secureSessionCookie) res.set('Strict-Transport-Security', 'max-age=15552000');
+  next();
+});
+
 app.use(express.json({ limit: '4mb' }));
 app.use(express.urlencoded({ extended: true, limit: '4mb' }));
 
