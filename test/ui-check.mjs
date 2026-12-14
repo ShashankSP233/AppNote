@@ -217,11 +217,17 @@ async function main() {
   tdsSelect ? ok('TDS section picker present') : bad('no TDS picker');
 
   if (await page.$('#run-checklist')) {
-    await tap('#run-checklist');
-    await page.waitForFunction(
-      () => !document.getElementById('checklist-output')?.innerHTML.includes('spinner'),
-      { timeout: 10000 },
-    );
+    // Wait for an answer, not just for the spinner to go: the tab can redraw
+    // while it settles and put the placeholder back, so press again if so.
+    const answered = () => page.waitForFunction(
+      () => document.querySelector('#checklist-output .notice, #checklist-output .error')
+        || /Nothing to report/.test(document.getElementById('checklist-output')?.textContent || ''),
+      { timeout: 5000 },
+    ).then(() => true, () => false);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await tap('#run-checklist');
+      if (await answered()) break;
+    }
     const findings = await page.$$eval('#checklist-output .notice', (n) => n.length);
     findings > 0 ? ok(`the checklist returned ${findings} finding(s)`) : bad('checklist empty');
   } else {
@@ -229,6 +235,16 @@ async function main() {
   }
 
   await page.screenshot({ path: `${SHOTS}/12-accounts.png`, fullPage: true });
+
+  // --- Change history ------------------------------------------------------
+  await tap('[data-tab="workflow"]');
+  await page.waitForFunction(
+    () => document.querySelector('#note-history .history, #note-history .card-body p.muted:not(:empty)')
+      && !document.querySelector('#note-history')?.textContent.includes('Loading the history'),
+    { timeout: 8000 },
+  );
+  const historyRows = await page.$$eval('#note-history .history-item', (n) => n.length);
+  ok(`change history shows ${historyRows} entr${historyRows === 1 ? 'y' : 'ies'}`);
 
   // --- Masters -------------------------------------------------------------
   console.log('\n7. Masters');

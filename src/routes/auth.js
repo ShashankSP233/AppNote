@@ -2,6 +2,7 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import { one, many, query } from '../db.js';
 import { wrap, httpError, safeUser, requireAuth, requireRole, audit } from '../middleware.js';
+import { loginThrottle } from '../login-throttle.js';
 
 const router = express.Router();
 
@@ -20,6 +21,14 @@ router.post('/login', wrap(async (req, res) => {
     throw httpError(400, 'Enter a username and a password.');
   }
 
+  // Too many wrong passwords lately, for this name or from this address.
+  const wait = loginThrottle.blockedFor(username, req.ip);
+  if (wait) {
+    await audit(req, { action: 'login_blocked', entity: 'user', detail: { username: String(username).trim().slice(0, 80), ip: req.ip } });
+    const minutes = Math.ceil(wait / 60000);
+    throw httpError(429, `Too many attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`);
+  }
+
   const user = await one(
     'SELECT * FROM users WHERE lower(username) = lower($1) AND is_active',
     [String(username).trim()],
@@ -31,9 +40,13 @@ router.post('/login', wrap(async (req, res) => {
   const ok = await bcrypt.compare(String(password), hash);
 
   if (!user || !ok) {
+    loginThrottle.fail(username, req.ip);
     throw httpError(401, 'That username and password do not match.');
   }
+  loginThrottle.succeed(username);
 
+  // A new session id at sign-in, so one handed out before it is worth nothing.
+  await new Promise((resolve, reject) => req.session.regenerate((error) => (error ? reject(error) : resolve())));
   req.session.user = safeUser(user);
   req.user = req.session.user;
   await audit(req, { action: 'login', entity: 'user', entityId: user.id });
