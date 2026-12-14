@@ -326,20 +326,23 @@ export function schedulePayments(milestones = [], {
 } = {}) {
   const target = netPayable !== null && netPayable !== undefined ? round2(netPayable) : round2(grandTotal);
 
-  let precedingGross = 0;
+  // A "Balance" row (balance_gst) takes whatever the other rows leave of the
+  // gross, GST included, wherever it sits: a retention row after it is
+  // still counted. Only the first balance row takes it; any other gets nil.
+  const isFixed = (m) => m.fixed_amount !== null && m.fixed_amount !== undefined && m.fixed_amount !== '';
+  const isBalance = (m) => m.basis === 'balance_gst' && !isFixed(m);
+  const plainAmount = (m) => {
+    if (isFixed(m)) return round2(m.fixed_amount);
+    const basisValue = m.basis === 'basic' ? num(basic) : m.basis === 'gst' ? num(gstTotal) : num(grandTotal);
+    return round2(basisValue * num(m.percent, 0) / 100);
+  };
+  const others = round2(milestones.filter((m) => !isBalance(m)).reduce((s, m) => s + plainAmount(m), 0));
+  const balanceIndex = milestones.findIndex(isBalance);
+  const balanceRows = milestones.filter(isBalance).length;
+
   const grossRows = milestones.map((m, index) => {
-    const basisValue = m.basis === 'basic' ? num(basic)
-      : m.basis === 'gst' ? num(gstTotal)
-        : m.basis === 'balance_gst' ? round2(num(grandTotal) - precedingGross) : num(grandTotal);
-    let amount;
-    if (m.fixed_amount !== null && m.fixed_amount !== undefined && m.fixed_amount !== '') {
-      amount = round2(m.fixed_amount);
-    } else if (m.basis === 'balance_gst') {
-      amount = basisValue;
-    } else {
-      amount = round2(basisValue * num(m.percent, 0) / 100);
-    }
-    precedingGross = round2(precedingGross + amount);
+    const amount = !isBalance(m) ? plainAmount(m)
+      : index === balanceIndex ? round2(Math.max(0, num(grandTotal) - others)) : 0;
     return {
       id: m.id ?? null,
       line_no: m.line_no ?? index + 1,
@@ -379,6 +382,9 @@ export function schedulePayments(milestones = [], {
   const warnings = [];
   if (rows.length && Math.abs(difference) > 1) {
     warnings.push(`The payment schedule totals ${scheduled.toFixed(2)} against a payable value of ${target.toFixed(2)}, a difference of ${difference.toFixed(2)}.`);
+  }
+  if (balanceRows > 1) {
+    warnings.push('More than one milestone is set to take the balance. Only the first one does; set the others to a percentage.');
   }
 
   return { rows, grossScheduled, scheduled, target, difference, retention, reconciles: Math.abs(difference) <= 1, warnings };

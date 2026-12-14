@@ -340,6 +340,61 @@ test('retention is reported separately', () => {
   assert.equal(schedule.reconciles, true);
 });
 
+test('a balance row after an advance on the basic carries all the GST', () => {
+  const schedule = schedulePayments([
+    { milestone: '50% advance on the basic', percent: 50, basis: 'basic' },
+    { milestone: 'Balance with GST', basis: 'balance_gst' },
+  ], { basic: 100000, gstTotal: 18000, grandTotal: 118000, netPayable: 118000 });
+
+  assert.deepEqual(schedule.rows.map((r) => r.amount), [50000, 68000]);
+  assert.equal(schedule.reconciles, true);
+  assert.equal(schedule.warnings.length, 0);
+});
+
+test('a balance row leaves room for a retention row after it', () => {
+  const schedule = schedulePayments([
+    { milestone: 'Advance', percent: 10, basis: 'basic' },
+    { milestone: 'Balance on delivery', basis: 'balance_gst' },
+    { milestone: 'Retention', percent: 10, basis: 'basic', is_retention: true },
+  ], { basic: 100000, gstTotal: 18000, grandTotal: 118000, netPayable: 118000 });
+
+  assert.deepEqual(schedule.rows.map((r) => r.amount), [10000, 98000, 10000]);
+  assert.equal(schedule.retention, 10000);
+  assert.equal(schedule.reconciles, true);
+});
+
+test('only the first balance row takes the balance, and a second is flagged', () => {
+  const schedule = schedulePayments([
+    { milestone: 'Advance', percent: 30, basis: 'grand_total' },
+    { milestone: 'Balance', basis: 'balance_gst' },
+    { milestone: 'Balance again', basis: 'balance_gst' },
+  ], { basic: 100000, gstTotal: 18000, grandTotal: 118000, netPayable: 118000 });
+
+  assert.deepEqual(schedule.rows.map((r) => r.amount), [35400, 82600, 0]);
+  assert.equal(schedule.reconciles, true);
+  assert.ok(schedule.warnings.some((w) => /more than one/i.test(w)));
+});
+
+test('a balance row with a fixed amount keeps the fixed amount', () => {
+  const schedule = schedulePayments([
+    { milestone: 'Advance', percent: 50, basis: 'grand_total' },
+    { milestone: 'Balance', basis: 'balance_gst', fixed_amount: 1000 },
+  ], { basic: 100000, gstTotal: 18000, grandTotal: 118000, netPayable: 118000 });
+
+  assert.deepEqual(schedule.rows.map((r) => r.amount), [59000, 1000]);
+  assert.equal(schedule.reconciles, false);
+});
+
+test('TDS on a balance schedule is spread so the rows add up to the net payable', () => {
+  const schedule = schedulePayments([
+    { milestone: 'Advance', percent: 50, basis: 'basic' },
+    { milestone: 'Balance', basis: 'balance_gst' },
+  ], { basic: 100000, gstTotal: 18000, grandTotal: 118000, netPayable: 117000, tdsAmount: 1000 });
+
+  assert.equal(schedule.scheduled, 117000);
+  assert.equal(schedule.reconciles, true);
+});
+
 // ---------------------------------------------------------------------------
 // Comparison
 // ---------------------------------------------------------------------------

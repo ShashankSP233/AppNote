@@ -622,7 +622,8 @@ router.put('/:id/milestones', wrap(async (req, res) => {
             percent, basis, fixed_amount, is_retention, remarks)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
         [id, m.line_no ?? index + 1, m.milestone.trim(), m.trigger_event || null,
-          m.due_offset_days ?? null, m.due_date || null,
+          // An empty "due in days" box arrives as '' and means no offset.
+          m.due_offset_days === '' || m.due_offset_days == null ? null : Math.round(num(m.due_offset_days)), m.due_date || null,
           m.percent === '' || m.percent === undefined ? null : num(m.percent),
           m.basis || 'grand_total',
           m.fixed_amount === '' || m.fixed_amount === undefined ? null : num(m.fixed_amount),

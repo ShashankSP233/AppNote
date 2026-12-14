@@ -426,7 +426,7 @@ export function assessReadiness(note) {
 
   if (!note.milestones.length) {
     advisory.push('No payment schedule has been entered. It forms Annexure C.');
-  } else if (!note.schedule.reconciles) {
+  } else if (note.schedule.warnings.length) {
     advisory.push(...note.schedule.warnings);
   }
 

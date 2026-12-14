@@ -252,7 +252,7 @@ function termsBlock(note) {
     for (const milestone of scheduleRows) {
       const basis = milestone.basis === 'basic' ? 'Basic'
         : milestone.basis === 'gst' ? 'GST'
-          : milestone.basis === 'balance_gst' ? 'Balance + GST' : 'Gross';
+          : milestone.basis === 'balance_gst' ? 'Balance' : 'Gross';
       const share = milestone.percent !== null && milestone.percent !== undefined
         ? ` (${num(milestone.percent)}% of ${basis})` : '';
       const trigger = milestone.trigger_event ? ` — ${milestone.trigger_event}` : '';

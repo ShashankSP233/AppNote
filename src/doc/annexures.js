@@ -370,7 +370,7 @@ export function scheduleAnnexure(note, letter) {
       cell(milestone.trigger_event || '—', { align: ALIGN.LEFT, size: 9 }),
       cell(due, { align: ALIGN.CENTER, size: 9 }),
       cell(milestone.percent !== null ? `${num(milestone.percent)}%` : '—', { align: ALIGN.CENTER }),
-      cell(milestone.basis === 'basic' ? 'Basic' : milestone.basis === 'gst' ? 'GST' : milestone.basis === 'balance_gst' ? 'Balance + GST' : 'Gross', { align: ALIGN.CENTER, size: 8.5 }),
+      cell(milestone.basis === 'basic' ? 'Basic' : milestone.basis === 'gst' ? 'GST' : milestone.basis === 'balance_gst' ? 'Balance' : 'Gross', { align: ALIGN.CENTER, size: 8.5 }),
       cell([
         para(`₹${money(milestone.amount)}`, { bold: true, size: 9, after: 0 }),
         para(index === schedule.rows.length - 1
