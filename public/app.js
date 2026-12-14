@@ -3016,6 +3016,64 @@ WIRE.accounts = (note) => {
 
 // --- Payment schedule ------------------------------------------------------
 
+/*
+ * How a milestone's amount is worked out. "Balance" takes whatever the other
+ * rows leave of the order value, GST included, so a schedule ending in a
+ * balance row always adds up.
+ */
+const BASIS_OPTIONS = [
+  ['grand_total', '% of total', 'A percentage of the order value including GST'],
+  ['basic', '% of basic', 'A percentage of the value before GST'],
+  ['balance_gst', 'Balance', 'Whatever the other rows leave, GST included'],
+  ['gst', 'GST only', 'A percentage of the GST alone'],
+];
+
+/** Gross amount of each milestone, the same way the server works it out. */
+function scheduleGross(rows, totals) {
+  const r2 = (value) => Math.round(value * 100) / 100;
+  const fixed = (m) => m.fixed_amount !== '' && m.fixed_amount !== null && m.fixed_amount !== undefined;
+  const balance = (m) => m.basis === 'balance_gst' && !fixed(m);
+  const plain = (m) => {
+    if (fixed(m)) return r2(Number(m.fixed_amount));
+    const base = m.basis === 'basic' ? Number(totals.basic || 0)
+      : m.basis === 'gst' ? Number(totals.gstTotal || 0) : Number(totals.grandTotal || 0);
+    return r2(base * Number(m.percent || 0) / 100);
+  };
+  const others = r2(rows.filter((m) => !balance(m)).reduce((sum, m) => sum + plain(m), 0));
+  const first = rows.findIndex(balance);
+  return rows.map((m, index) => (!balance(m) ? plain(m)
+    : index === first ? r2(Math.max(0, Number(totals.grandTotal || 0) - others)) : 0));
+}
+
+/*
+ * Ready-made schedules. GST either goes with each payment (every row a share
+ * of the total) or with the balance (advances on the basic, so the balance
+ * row carries all the GST). Either way the balance row makes it add up.
+ */
+const SCHEDULE_TEMPLATES = [
+  { key: 'full', label: '100% on delivery' },
+  { key: 'half', label: '50% advance, 50% before dispatch' },
+  { key: 'thirty', label: '30% advance, 70% before dispatch' },
+  { key: 'retention', label: '10% advance, 80% on delivery, 10% retention' },
+];
+
+function scheduleTemplate(key, gst) {
+  const basis = gst === 'balance' ? 'basic' : 'grand_total';
+  const on = gst === 'balance' ? ' on the basic' : '';
+  const withGst = gst === 'balance' ? ' with GST' : '';
+  const advance = (percent) => ({ milestone: `${percent}% advance${on} with the Purchase Order`,
+    trigger_event: 'PO release', percent, basis, due_offset_days: 0 });
+  const balanceRow = (milestone, trigger_event, due_offset_days = '') => ({ milestone, trigger_event, basis: 'balance_gst', due_offset_days });
+  return {
+    full: [balanceRow('100% against delivery and invoice', 'Delivery')],
+    half: [advance(50), balanceRow(`Balance${withGst} against Proforma Invoice before dispatch`, 'Proforma invoice', 10)],
+    thirty: [advance(30), balanceRow(`Balance${withGst} against Proforma Invoice before dispatch`, 'Proforma invoice', 10)],
+    retention: [advance(10), balanceRow(`Balance${withGst} on delivery against invoice`, 'Delivery'),
+      { milestone: `10% retention${on} after the guarantee period`, trigger_event: 'End of guarantee period',
+        percent: 10, basis, is_retention: true }],
+  }[key];
+}
+
 function scheduleTab(note) {
   const locked = !editing(note);
   const schedule = note.schedule;
@@ -3024,15 +3082,16 @@ function scheduleTab(note) {
   <div class="card">
     <header><h2>Payment schedule — Annexure C</h2>
       <span class="spacer"></span>
-      ${locked ? '' : `<button class="btn small ghost" id="preset-5050">50 / 50 preset</button>
+      ${locked ? '' : `<button class="btn small ghost" id="schedule-template">Use a template</button>
       <button class="btn small" id="add-milestone">Add a milestone</button>`}
     </header>
     <div class="card-body tight">
       <table class="data">
         <thead><tr>
           <th class="shrink">#</th><th>Milestone</th><th>Trigger</th>
-          <th class="shrink">Days</th><th class="shrink">%</th><th class="shrink">Basis</th>
-          <th class="shrink">Fixed ₹</th><th class="shrink">Retention</th>
+          <th class="shrink" title="Days after the trigger that the payment is due">Due in (days)</th>
+          <th class="shrink">Worked out as</th><th class="shrink">%</th>
+          <th class="shrink" title="Overrides the percentage">Fixed ₹</th><th class="shrink">Retention</th>
           <th class="right shrink">Net payment</th><th class="shrink"></th>
         </tr></thead>
         <tbody id="milestones-body">
@@ -3040,6 +3099,8 @@ function scheduleTab(note) {
             note.deductions.tds.applicable || note.deductions.tcs.applicable)).join('')}
         </tbody>
       </table>
+      ${locked ? '' : `<p class="muted text-sm schedule-empty" id="schedule-empty" ${schedule.rows.length ? 'hidden' : ''}>
+        No milestones yet. Start from a template, or add them one by one. End with a <strong>Balance</strong> row and the schedule always adds up.</p>`}
     </div>
     ${schedule.rows.length || !locked ? '' : `<div class="card-body">${emptyState('No payment schedule yet', 'It forms Annexure C once entered.', '', 'doc')}</div>`}
     <div class="totals-block">
@@ -3049,33 +3110,33 @@ function scheduleTab(note) {
         <div><dt>Add TCS</dt><dd id="schedule-tcs">${money(note.deductions.tcs.amount)}</dd></div>
         <div class="sub"><dt>Net scheduled</dt><dd id="schedule-scheduled">${money(schedule.scheduled)}</dd></div>
         <div class="grand"><dt>Net payable</dt><dd>₹${money(schedule.target)}</dd></div>
+        <div><dt>Still to schedule</dt><dd id="schedule-left">${money(schedule.difference)}</dd></div>
       </dl>
     </div>
   </div>
   ${locked ? '' : editBar('<button class="btn primary" id="save-milestones">Save the schedule</button>')}
 
-  <div id="schedule-warning">${!schedule.reconciles && schedule.rows.length ? `<div class="notice amber">
-    <strong>The schedule does not add up to the payable value</strong>
+  <div id="schedule-warning">${schedule.warnings.length && schedule.rows.length ? `<div class="notice amber">
+    <strong>Check the payment schedule</strong>
     ${schedule.warnings.map(esc).join(' ')}</div>` : ''}</div>`;
 }
 
 function milestoneRow(m, index, locked, hasDeductions = false) {
   const attrs = locked ? 'disabled' : '';
-  const percentAttrs = locked || m.basis === 'balance_gst' ? 'disabled' : '';
+  const isBalance = m.basis === 'balance_gst';
+  const percentAttrs = locked || isBalance ? 'disabled' : '';
   return `<tr data-milestone>
-    <td class="shrink">${index + 1}</td>
-    <td><input name="milestone" value="${esc(m.milestone || '')}" ${attrs}></td>
-    <td><input name="trigger_event" value="${esc(m.trigger_event || '')}" placeholder="PO release / proforma invoice" ${attrs}></td>
-    <td class="shrink"><input name="due_offset_days" type="number" class="w-60" value="${m.due_offset_days ?? ''}" ${attrs}></td>
-    <td class="shrink"><input name="percent" type="number" step="0.01" class="w-72" value="${m.percent ?? ''}" ${percentAttrs}></td>
-    <td class="shrink"><select name="basis" class="w-88" ${attrs}>
-      <option value="grand_total" ${m.basis === 'grand_total' ? 'selected' : ''}>Gross</option>
-      <option value="basic" ${m.basis === 'basic' ? 'selected' : ''}>Basic</option>
-      <option value="gst" ${m.basis === 'gst' ? 'selected' : ''}>GST only</option>
-      <option value="balance_gst" ${m.basis === 'balance_gst' ? 'selected' : ''}>Balance + GST</option>
+    <td class="shrink" data-line>${index + 1}</td>
+    <td><input name="milestone" value="${esc(m.milestone || '')}" aria-label="Milestone" ${attrs}></td>
+    <td><input name="trigger_event" value="${esc(m.trigger_event || '')}" placeholder="PO release / proforma invoice" aria-label="Trigger" ${attrs}></td>
+    <td class="shrink"><input name="due_offset_days" type="number" class="w-60" value="${m.due_offset_days ?? ''}" aria-label="Due in days" ${attrs}></td>
+    <td class="shrink"><select name="basis" class="w-104" aria-label="Worked out as" ${attrs}>
+      ${BASIS_OPTIONS.map(([value, label, hint]) => `<option value="${value}" title="${esc(hint)}" ${(m.basis || 'grand_total') === value ? 'selected' : ''}>${label}</option>`).join('')}
     </select></td>
-    <td class="shrink"><input name="fixed_amount" type="number" step="0.01" class="w-104" value="${m.fixed_amount ?? ''}" ${attrs}></td>
-    <td class="shrink center"><input name="is_retention" type="checkbox" ${m.is_retention ? 'checked' : ''} ${attrs}></td>
+    <td class="shrink"><input name="percent" type="number" step="0.01" class="w-72" value="${isBalance ? '' : m.percent ?? ''}"
+      placeholder="${isBalance ? 'rest' : ''}" aria-label="Percent" ${percentAttrs}></td>
+    <td class="shrink"><input name="fixed_amount" type="number" step="0.01" class="w-104" value="${m.fixed_amount ?? ''}" aria-label="Fixed amount" ${attrs}></td>
+    <td class="shrink center"><input name="is_retention" type="checkbox" aria-label="Retention" ${m.is_retention ? 'checked' : ''} ${attrs}></td>
     <td class="num shrink"><span data-milestone-amount>${money(m.amount)}</span>
       <small class="muted" data-milestone-tax>${hasDeductions
         ? `Gross ${money(m.grossAmount ?? m.amount)} · TDS −${money(m.tdsAmount || 0)} · TCS +${money(m.tcsAmount || 0)}`
@@ -3085,122 +3146,164 @@ function milestoneRow(m, index, locked, hasDeductions = false) {
 }
 
 WIRE.schedule = (note) => {
-  const recalculate = () => {
-    const rows = [...view().querySelectorAll('[data-milestone]')];
-    let precedingGross = 0;
-    const gross = rows.map((tr) => {
-      const basis = tr.querySelector('[name=basis]').value;
-      const base = basis === 'basic' ? Number(note.totals.basic || 0)
-        : basis === 'gst' ? Number(note.totals.gstTotal || 0)
-          : basis === 'balance_gst' ? Number(note.totals.grandTotal || 0) - precedingGross : Number(note.totals.grandTotal || 0);
-      const fixed = tr.querySelector('[name=fixed_amount]').value;
-      const percent = tr.querySelector('[name=percent]').value;
-      const amount = fixed !== '' ? Number(fixed) : basis === 'balance_gst' ? base : base * (Number(percent || 0) / 100);
-      precedingGross = Math.round((precedingGross + amount) * 100) / 100;
-      return amount;
-    });
-    const grossTotal = gross.reduce((sum, amount) => sum + amount, 0);
-    const hasDeductions = note.deductions.tds.applicable || note.deductions.tcs.applicable;
-    let scheduled = 0;
+  const hasDeductions = note.deductions.tds.applicable || note.deductions.tcs.applicable;
+  const readRow = (tr) => ({
+    milestone: tr.querySelector('[name=milestone]').value,
+    trigger_event: tr.querySelector('[name=trigger_event]').value,
+    due_offset_days: tr.querySelector('[name=due_offset_days]').value,
+    percent: tr.querySelector('[name=percent]').value,
+    basis: tr.querySelector('[name=basis]').value,
+    fixed_amount: tr.querySelector('[name=fixed_amount]').value,
+    is_retention: tr.querySelector('[name=is_retention]').checked,
+  });
+  const rowsOf = () => [...view().querySelectorAll('[data-milestone]')];
+
+  // TDS and TCS are spread over the milestones in proportion, as the server does.
+  const allocate = (gross) => {
+    const grand = Number(note.totals.grandTotal || 0);
     let allocatedGross = 0;
     let allocatedTds = 0;
     let allocatedTcs = 0;
-    rows.forEach((tr, index) => {
-      allocatedGross = Math.round((allocatedGross + gross[index]) * 100) / 100;
-      const cumulativeShare = Number(note.totals.grandTotal || 0)
-        ? allocatedGross / Number(note.totals.grandTotal) : 0;
-      const cumulativeTds = Math.round(Number(note.deductions.tds.amount || 0) * cumulativeShare * 100) / 100;
-      const cumulativeTcs = Math.round(Number(note.deductions.tcs.amount || 0) * cumulativeShare * 100) / 100;
+    return gross.map((amount) => {
+      allocatedGross = Math.round((allocatedGross + amount) * 100) / 100;
+      const share = grand ? allocatedGross / grand : 0;
+      const cumulativeTds = Math.round(Number(note.deductions.tds.amount || 0) * share * 100) / 100;
+      const cumulativeTcs = Math.round(Number(note.deductions.tcs.amount || 0) * share * 100) / 100;
       const tds = Math.round((cumulativeTds - allocatedTds) * 100) / 100;
       const tcs = Math.round((cumulativeTcs - allocatedTcs) * 100) / 100;
       allocatedTds = cumulativeTds;
       allocatedTcs = cumulativeTcs;
-      const amount = Math.round((gross[index] - tds + tcs) * 100) / 100;
-      tr.querySelector('[data-milestone-amount]').textContent = money(amount);
-      // TDS and TCS are spread over the milestones in proportion, as the server does.
+      return { gross: amount, tds, tcs, net: Math.round((amount - tds + tcs) * 100) / 100 };
+    });
+  };
+
+  const recalculate = () => {
+    const rows = rowsOf();
+    const data = rows.map(readRow);
+    const gross = scheduleGross(data, note.totals);
+    const shares = allocate(gross);
+    const grossTotal = gross.reduce((sum, amount) => sum + amount, 0);
+    let scheduled = 0;
+    rows.forEach((tr, index) => {
+      const { tds, tcs, net } = shares[index];
+      tr.querySelector('[data-line]').textContent = index + 1;
+      tr.querySelector('[data-milestone-amount]').textContent = money(net);
       tr.querySelector('[data-milestone-tax]').textContent = hasDeductions
         ? `Gross ${money(gross[index])} · TDS −${money(tds)} · TCS +${money(tcs)}`
         : `Gross ${money(gross[index])}`;
-      scheduled += amount;
+      scheduled += net;
     });
     scheduled = Math.round(scheduled * 100) / 100;
+    const difference = Math.round((Number(note.deductions.netPayable || 0) - scheduled) * 100) / 100;
     el('schedule-gross').textContent = money(grossTotal);
     el('schedule-tds').textContent = money(grossTotal ? Number(note.deductions.tds.amount || 0) : 0);
     el('schedule-tcs').textContent = money(grossTotal ? Number(note.deductions.tcs.amount || 0) : 0);
     el('schedule-scheduled').textContent = money(scheduled);
-    const difference = Math.round((Number(note.deductions.netPayable || 0) - scheduled) * 100) / 100;
-    el('schedule-warning').innerHTML = rows.length && Math.abs(difference) > 1
-      ? `<div class="notice amber"><strong>The schedule does not add up to the payable value</strong> The schedule totals ${money(scheduled)} against a payable value of ${money(note.deductions.netPayable)}, a difference of ${money(difference)}.</div>` : '';
+    el('schedule-left').textContent = money(difference);
+    if (el('schedule-empty')) el('schedule-empty').hidden = rows.length > 0;
+
+    const warnings = [];
+    if (rows.length && Math.abs(difference) > 1) {
+      warnings.push(difference > 0
+        ? `${money(difference)} of the payable value is not scheduled yet. Add it to a row, or set the last row to Balance.`
+        : `The schedule pays ${money(-difference)} more than the payable value.`);
+    }
+    if (data.filter((m) => m.basis === 'balance_gst' && m.fixed_amount === '').length > 1) {
+      warnings.push('More than one row is set to Balance. Only the first one takes the balance; set the others to a percentage.');
+    }
+    el('schedule-warning').innerHTML = warnings.length
+      ? `<div class="notice amber"><strong>Check the payment schedule</strong> ${warnings.map(esc).join(' ')}</div>` : '';
   };
+
+  // Rows added, removed or replaced count as unsaved changes, as typing does.
+  const changed = () => {
+    recalculate();
+    el('milestones-body').dispatchEvent(new Event('input', { bubbles: true }));
+  };
+
   const wireMilestone = (tr) => {
-    tr.querySelector('[data-remove-milestone]')?.addEventListener('click', () => { tr.remove(); recalculate(); });
-    tr.querySelectorAll('input, select').forEach((field) => field.addEventListener('input', recalculate));
-    tr.querySelectorAll('select').forEach((field) => field.addEventListener('change', () => {
-      if (field.name === 'basis') tr.querySelector('[name=percent]').disabled = field.value === 'balance_gst';
+    tr.querySelector('[data-remove-milestone]')?.addEventListener('click', () => { tr.remove(); changed(); });
+    tr.querySelectorAll('input').forEach((field) => field.addEventListener('input', recalculate));
+    tr.querySelector('[name=basis]').addEventListener('change', (event) => {
+      const percent = tr.querySelector('[name=percent]');
+      const isBalance = event.target.value === 'balance_gst';
+      percent.disabled = isBalance;
+      percent.placeholder = isBalance ? 'rest' : '';
+      if (isBalance) percent.value = '';
       recalculate();
-    }));
+    });
   };
-  view().querySelectorAll('[data-milestone]').forEach(wireMilestone);
+  rowsOf().forEach(wireMilestone);
 
   const addRow = (data) => {
-    const body = el('milestones-body');
     const temp = document.createElement('tbody');
-    temp.innerHTML = milestoneRow(data, body.children.length, false);
+    temp.innerHTML = milestoneRow(data, rowsOf().length, false);
     const tr = temp.firstElementChild;
-    body.append(tr);
+    el('milestones-body').append(tr);
     wireMilestone(tr);
-    recalculate();
     return tr;
   };
 
-  const ensureGstMilestone = () => {
-    const rows = [...el('milestones-body').querySelectorAll('[data-milestone]')];
-    let gstRow = rows.find((row) => row.querySelector('[name=basis]').value === 'gst');
-    if (!gstRow) gstRow = addRow({ milestone: 'GST on the full amount', trigger_event: 'With final payment', percent: 100, basis: 'gst' });
-    gstRow.querySelector('[name=milestone]').value ||= 'GST on the full amount';
-    gstRow.querySelector('[name=basis]').value = 'gst';
-    gstRow.querySelector('[name=percent]').value = 100;
-    gstRow.querySelector('[name=percent]').disabled = false;
-    gstRow.querySelector('[name=fixed_amount]').value = '';
-    if (gstRow !== rows.at(-1)) el('milestones-body').append(gstRow);
-    recalculate();
-  };
-
   el('add-milestone')?.addEventListener('click', () => {
-    addRow({ milestone: '', basis: 'grand_total' }).querySelector('[name=milestone]').focus();
+    // The first row of an empty schedule takes the balance; later ones a percentage.
+    const tr = addRow({ milestone: '', basis: rowsOf().length ? 'grand_total' : 'balance_gst' });
+    changed();
+    tr.querySelector('[name=milestone]').focus();
   });
 
-  el('preset-5050')?.addEventListener('click', () => {
-    el('milestones-body').innerHTML = '';
-    addRow({ milestone: '50% advance on basic along with Purchase Order', trigger_event: 'PO release', percent: 50, basis: 'basic', due_offset_days: 0 });
-    addRow({ milestone: '50% balance on basic against Proforma Invoice', trigger_event: 'Proforma invoice', percent: 50, basis: 'basic', due_offset_days: 10 });
-    addRow({ milestone: 'GST on the full amount', trigger_event: 'With final payment', percent: 100, basis: 'gst', due_offset_days: 10 });
-    recalculate();
+  el('schedule-template')?.addEventListener('click', () => {
+    let choice = 'half';
+    let gst = 'each';
+    const preview = () => {
+      const rows = scheduleTemplate(choice, gst);
+      const gross = scheduleGross(rows, note.totals);
+      const shares = allocate(gross);
+      el('template-preview').innerHTML = `<table class="data fit template-preview">
+        <thead><tr><th>Milestone</th><th class="right">Net payment</th></tr></thead>
+        <tbody>${rows.map((m, index) => `<tr><td>${esc(m.milestone)}
+          <small class="muted">${m.basis === 'balance_gst' ? 'Balance, GST included' : `${m.percent}% of the ${m.basis === 'basic' ? 'basic' : 'total'}`}${m.is_retention ? ' · retention' : ''}</small></td>
+          <td class="num">₹${money(shares[index].net)}</td></tr>`).join('')}</tbody></table>`;
+    };
+    openModal('Payment schedule template', `
+      <form id="template-form" class="stack">
+        <div class="field"><span>Payment terms</span>
+          ${filterChips(SCHEDULE_TEMPLATES, choice, 'Payment terms').replace('class="chips"', 'class="chips" data-group="choice"')}</div>
+        <div class="field"><span>GST is paid</span>
+          ${filterChips([{ key: 'each', label: 'With each payment' }, { key: 'balance', label: 'With the balance' }], gst, 'GST is paid')
+            .replace('class="chips"', 'class="chips" data-group="gst"')}
+          <small class="muted">With the balance: advances are a share of the basic, and the balance carries all the GST.</small></div>
+        <div id="template-preview"></div>
+        ${rowsOf().length ? '<p class="muted text-sm m-0">This replaces the milestones on the tab. Nothing is saved until you save the schedule.</p>' : ''}
+        <button class="btn primary wide" type="submit">${rowsOf().length ? 'Replace the schedule' : 'Use this schedule'}</button>
+      </form>`);
+    const form = el('template-form');
+    preview();
+    form.addEventListener('click', (event) => {
+      const chip = event.target.closest('[data-chip]');
+      if (!chip) return;
+      const group = chip.closest('[data-group]');
+      if (group.dataset.group === 'choice') choice = chip.dataset.chip; else gst = chip.dataset.chip;
+      group.querySelectorAll('[data-chip]').forEach((c) => {
+        c.classList.toggle('active', c === chip);
+        c.setAttribute('aria-pressed', String(c === chip));
+      });
+      preview();
+    });
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      el('milestones-body').innerHTML = '';
+      scheduleTemplate(choice, gst).forEach(addRow);
+      changed();
+      closeModal();
+      toast('Template applied. Check the rows, then save the schedule.', 'good');
+    });
   });
-
-  el('milestones-body')?.addEventListener('change', (event) => {
-    const firstRow = el('milestones-body').querySelector('[data-milestone]');
-    if (event.target.name !== 'basis' || event.target.closest('[data-milestone]') !== firstRow || event.target.value !== 'basic') return;
-    ensureGstMilestone();
-  });
-
-  const initialRows = [...el('milestones-body').querySelectorAll('[data-milestone]')];
-  if (initialRows[0]?.querySelector('[name=basis]').value === 'basic') ensureGstMilestone();
 
   recalculate();
 
   el('save-milestones')?.addEventListener('click', async () => {
-    const milestones = [...view().querySelectorAll('[data-milestone]')].map((tr, index) => ({
-      line_no: index + 1,
-      milestone: tr.querySelector('[name=milestone]').value,
-      trigger_event: tr.querySelector('[name=trigger_event]').value,
-      due_offset_days: tr.querySelector('[name=due_offset_days]').value,
-      percent: tr.querySelector('[name=percent]').value,
-      basis: tr.querySelector('[name=basis]').value,
-      fixed_amount: tr.querySelector('[name=fixed_amount]').value,
-      is_retention: tr.querySelector('[name=is_retention]').checked,
-    })).filter((m) => m.milestone.trim());
-
+    const milestones = rowsOf().map((tr, index) => ({ line_no: index + 1, ...readRow(tr) }))
+      .filter((m) => m.milestone.trim());
     try {
       await api.put(`/notes/${note.id}/milestones`, { milestones });
       toast('Schedule saved.', 'good');
