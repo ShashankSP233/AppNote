@@ -11,6 +11,7 @@ export function mountPayNotes(ctx) {
     api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
     openModal, closeModal, downloadFile, STAGE_LABEL, STAGE_ROLE, signsAsSelf, debounce, truncate,
     pdfViewer, mountPdfViewer, decisionPanel, decisionBar, wireDecision, stepper, stepState, daysSince, confirmDialog, statusChip, emptyState, pageHeader, readField, humanize,
+    info, icon, dropZone, wireDropZone, plainReadOnly,
   } = ctx;
 
   const PN_STATUS = {
@@ -454,6 +455,7 @@ export function mountPayNotes(ctx) {
     wireWorkflow(pn);
     wirePayments(pn);
     wireOriginalInvoice(pn);
+    plainReadOnly(view());
   }
 
   /**
@@ -555,7 +557,7 @@ export function mountPayNotes(ctx) {
     const ld = t.ld;
     const ldOnNote = pn.note.ld_applicable && pn.kind !== 'gst_release';
     return `<div class="card"><header><h2>Pay Note</h2></header><div class="card-body">
-      <form id="pn-details">
+      <form id="pn-details" class="${editable ? '' : 'is-readonly'}">
         <div class="field-row">
           <label class="field"><span>Date of preparation</span><input type="date" name="pay_note_date" value="${esc(pn.pay_note_date || '')}" ${dis}></label>
           ${pn.kind === 'milestone' ? `<label class="hstack field-align field">
@@ -682,51 +684,52 @@ export function mountPayNotes(ctx) {
     };
     // While it can be changed, show it priced as it would be saved now; once
     // it has moved on, show exactly what was saved.
-    const priced = (preparerEdits || accountsEdits) && pn.pricing
+    const editable = preparerEdits || accountsEdits;
+    const priced = editable && pn.pricing
       ? computePayNote(pn.items, pn.pricing.context).lines
       : pn.items.map((l) => ({ ...l, bill_auto: l.bill_amount, tds_base_auto: l.tds_base, gst_rate: l.gst_rate, tds_rate: l.tds_rate, gst_on_hold_auto: l.gst_on_hold }));
-    const showFreight = pn.items.some((l) => n(l.freight_amount)) || preparerEdits;
-    const showDiscount = pn.items.some((l) => n(l.discount_pct));
+    const more = (label, html) => `<label>${label}${html}</label>`;
     return `<div class="card"><header><h2>Lines — as per actual purchase</h2><span class="spacer"></span>
+      ${editable ? info('Grey figures are worked out automatically: bill = qty × rate less the approved discount; freight takes the line’s GST and TDS rates; a 194Q TDS base counts only purchases above ₹50 lakh from this vendor this year (as recorded in Pay Notes). Type over any of them to correct it; clear the box to go back to automatic. Ticking Hold GST holds all of that line’s GST (and freight GST); type a smaller amount to hold only part.', { label: 'How the figures are worked out' }) : ''}
+      <button class="btn small ghost" type="button" id="pn-more-all">Show every line's tax detail</button>
       ${preparerEdits ? '<button class="btn small" id="add-line">Add a line</button>' : ''}</header>
-      <div class="card-body tight table-scroll">
-      <table class="data" id="pn-lines">
+      <div class="card-body tight table-scroll ${editable ? '' : 'is-readonly'}">
+      <table class="data pn-lines-table" id="pn-lines">
         <thead><tr><th>#</th><th>Description</th><th>Invoice no.</th><th>Invoice date</th><th>Qty / days</th><th>Unit</th><th>Rate</th>
-          ${showDiscount ? '<th>Disc. %</th>' : ''}<th>Bill amount</th><th>GST %</th>${showFreight ? '<th>Freight</th><th>Freight GST %</th>' : ''}
+          <th>Bill amount</th><th>GST %</th>
           <th class="right">Total payable<br><small class="muted">before TDS</small></th>
-          <th>TDS section</th><th>TDS %</th><th>TDS base</th>${showFreight ? '<th>Freight TDS %</th>' : ''}
-          <th title="Hold this line's GST back until a GST release Pay Note"><label class="nowrap"><input type="checkbox" id="hold-all" ${can('hold_gst') ? '' : 'disabled'} ${pn.items.length && pn.items.every((l) => l.hold_gst) ? 'checked' : ''}> Hold GST</label></th><th>GST on hold</th>
-          <th class="right">Net payable</th><th></th></tr></thead>
-        <tbody>${priced.map((line, index) => `<tr data-line="${line.id ?? ''}" data-source="${line.source_note_item_id ?? ''}">
+          <th title="Hold this line's GST back until a GST release Pay Note"><label class="nowrap"><input type="checkbox" id="hold-all" ${can('hold_gst') ? '' : 'disabled'} ${pn.items.length && pn.items.every((l) => l.hold_gst) ? 'checked' : ''}> Hold GST</label></th>
+          <th class="right">Net payable</th><th class="shrink"></th></tr></thead>
+        <tbody>${priced.map((line, index) => `<tr class="pn-line" data-line="${line.id ?? ''}" data-source="${line.source_note_item_id ?? ''}">
           <td>${index + 1}</td>
-          <td>${input(line, 'description', '', 220)}</td>
-          <td>${input(line, 'invoice_no', '', 100)}</td>
-          <td>${input(line, 'invoice_date', 'type="date"', 130)}</td>
-          <td>${num(line, 'quantity', 70, '0.001')}</td>
-          <td>${input(line, 'unit', '', 50)}</td>
-          <td>${num(line, 'rate', 90, '0.0001')}</td>
-          ${showDiscount ? `<td>${num(line, 'discount_pct', 60, '0.0001')}</td>` : `<td hidden>${num(line, 'discount_pct', 60, '0.0001')}</td>`}
-          <td>${auto(line, 'bill_override', 105)}</td>
-          <td>${num(line, 'gst_rate', 55)}</td>
-          ${showFreight ? `<td>${num(line, 'freight_amount', 80)}</td><td>${auto(line, 'freight_gst_rate_override', 60)}</td>` : ''}
+          <td>${input(line, 'description', '', 200)}<span class="pn-line-summary" data-summary>${esc(lineSummary(line))}</span></td>
+          <td>${input(line, 'invoice_no', '', 96)}</td>
+          <td>${input(line, 'invoice_date', 'type="date"', 128)}</td>
+          <td>${num(line, 'quantity', 66, '0.001')}</td>
+          <td>${input(line, 'unit', '', 48)}</td>
+          <td>${num(line, 'rate', 86, '0.0001')}</td>
+          <td>${auto(line, 'bill_override', 100)}</td>
+          <td>${num(line, 'gst_rate', 52)}</td>
           <td class="num" data-total>${money(line.gross_amount)}</td>
-          <td>${input(line, 'tds_section', '', 70)}</td>
-          <td>${num(line, 'tds_rate', 60, '0.001')}</td>
-          <td>${auto(line, 'tds_base_override', 105)}</td>
-          ${showFreight ? `<td>${auto(line, 'freight_tds_rate_override', 60, '0.001')}</td>` : ''}
           <td class="center"><input type="checkbox" name="hold_gst" ${line.hold_gst ? 'checked' : ''} ${can('hold_gst') ? '' : 'disabled'}></td>
-          <td>${auto(line, 'gst_on_hold_override', 95)}</td>
           <td class="num" data-net>${money(line.net_payable)}</td>
-          <td>${preparerEdits ? '<button class="btn small ghost" data-remove-line>✕</button>' : ''}</td>
-        </tr>`).join('')}</tbody>
-        <tfoot>
-          <tr><td colspan="99" class="right" id="pn-totals">${totalsText(pn)}</td></tr>
-        </tfoot>
+          <td class="shrink nowrap"><button class="btn small ghost pn-more-btn" type="button" data-more aria-expanded="false" aria-label="Tax detail for line ${index + 1}" title="Discount, freight, TDS and GST on hold">${icon('chevron')}</button>${preparerEdits ? `<button class="btn small ghost icon-btn" type="button" data-remove-line aria-label="Remove line ${index + 1}">${icon('close')}</button>` : ''}</td>
+        </tr>
+        <tr class="pn-line-more" hidden><td colspan="13"><div class="pn-more-grid">
+          ${more('Discount %', num(line, 'discount_pct', 60, '0.0001'))}
+          ${more('Freight (₹)', num(line, 'freight_amount', 80))}
+          ${more('Freight GST %', auto(line, 'freight_gst_rate_override', 60))}
+          ${more('TDS section', input(line, 'tds_section', '', 70))}
+          ${more('TDS %', num(line, 'tds_rate', 60, '0.001'))}
+          ${more('TDS base (₹)', auto(line, 'tds_base_override', 105))}
+          ${more('Freight TDS %', auto(line, 'freight_tds_rate_override', 60, '0.001'))}
+          ${more('GST on hold (₹)', auto(line, 'gst_on_hold_override', 95))}
+        </div></td></tr>`).join('')}</tbody>
       </table></div>
+      <div class="pn-strip" id="pn-totals">${totalsText(pn)}</div>
       ${pn.note.gst_hold ? `<div class="pad-note card-body notice amber">The approval note holds GST${pn.note.gst_hold_remark ? `: ${esc(pn.note.gst_hold_remark)}` : ''}. Invoice lines start with GST held; untick a line to pay its GST now.</div>` : ''}
-      ${preparerEdits || accountsEdits ? '<div class="card-body muted">Ticking Hold GST holds all of that line’s GST (and freight GST); type a smaller amount to hold only part. Grey figures are worked out automatically: bill = qty × rate less the approved discount; freight takes the line’s GST and TDS rates; a 194Q TDS base counts only purchases above ₹50 lakh from this vendor this year (as recorded in Pay Notes). Type over any of them to correct it; clear the box to go back to automatic.</div>' : ''}
-      ${preparerEdits ? '<div class="card-body"><button class="btn primary" id="save-lines">Save lines</button></div>' : ''}
-      ${accountsEdits && !preparerEdits ? `<div class="flex gap-3 items-end flex-wrap card-body">
+      ${preparerEdits ? '<div class="border-top card-body"><button class="btn primary" id="save-lines">Save lines</button></div>' : ''}
+      ${accountsEdits && !preparerEdits ? `<div class="flex gap-3 items-end flex-wrap border-top card-body">
         ${!pn.is_advance && pn.kind !== 'gst_release' ? `<label class="m-0 field"><span>Advance adjusted (₹)</span>
           <input type="number" step="0.01" min="0" id="acc-advance" class="auto-field" title="${AUTO_TITLE}" value="${pn.advance_override ?? ''}" placeholder="${money(pn.pricing?.totals?.advance_auto ?? 0)} auto"></label>` : ''}
         <button class="btn primary" id="save-tax">Save tax treatment</button>
@@ -734,19 +737,41 @@ export function mountPayNotes(ctx) {
     </div>`;
   }
 
+  /** The folded figures of a line in a few words, under its description. */
+  function lineSummary(line) {
+    const parts = [];
+    if (n(line.discount_pct)) parts.push(`Disc. ${n(line.discount_pct)}%`);
+    if (n(line.freight_amount)) parts.push(`Freight ₹${money(line.freight_amount)}`);
+    if (line.tds_section || n(line.tds_rate)) parts.push(`TDS ${line.tds_section || ''} ${n(line.tds_rate)}%`.replace(/\s+/g, ' '));
+    if (n(line.gst_on_hold)) parts.push(`GST held ₹${money(line.gst_on_hold)}`);
+    return parts.join(' · ');
+  }
+
+  /** The money on this Pay Note as a row of figures, with the fine print under it. */
   function totalsText(pn, t = null, unsaved = false) {
     const x = t || {
       bill_total: pn.bill_total, gst_total: pn.gst_total, gross_total: pn.gross_total, tds_total: pn.tds_total,
       gst_on_hold_total: pn.gst_on_hold_total, advance_adjusted: pn.advance_adjusted, ld_amount: pn.ld_amount, amount_payable: pn.amount_payable,
     };
-    const pendingLd = t?.ld?.applies && !t.ld.applied && t.ld.amount ? ` · <span class="muted">LD ₹${money(t.ld.amount)} not yet applied</span>` : '';
-    return `Bill ₹${money(x.bill_total)} · GST ₹${money(x.gst_total)} · <b>Total payable ₹${money(x.gross_total)}</b> · TDS −₹${money(x.tds_total)}`
-      + `${n(x.gst_on_hold_total) ? ` · GST on hold −₹${money(x.gst_on_hold_total)}` : ''}`
-      + `${n(x.advance_adjusted) ? ` · Advance adjusted −₹${money(x.advance_adjusted)}` : ''}`
-      + `${n((t || pn.pricing?.totals)?.advance_tds_credit) ? ` <span class="muted">(TDS of ₹${money((t || pn.pricing?.totals).advance_tds_credit)} was already deducted on the advance, so it is not deducted again)</span>` : ''}`
-      + `${n(x.ld_amount) ? ` · LD −₹${money(x.ld_amount)}` : ''}${pendingLd}`
-      + ` · <b>Net to pay with this note ₹${money(x.amount_payable)}</b>${unsaved ? ' <span class="muted">(unsaved)</span>' : ''}`
-      + tds194qText((t || pn.pricing?.totals)?.tds_194q);
+    const figure = (label, value, tone = '', minus = false) => `<div class="figure ${tone}"><div class="label">${label}</div><div class="value small">${minus && n(value) ? '−' : ''}${money(value)}</div></div>`;
+    const credit = n((t || pn.pricing?.totals)?.advance_tds_credit);
+    const notes = [
+      unsaved ? '<span class="muted">Figures include changes not saved yet.</span>' : '',
+      t?.ld?.applies && !t.ld.applied && t.ld.amount ? `<span class="muted">LD of ₹${money(t.ld.amount)} is worked out but not applied yet.</span>` : '',
+      credit ? `<span class="muted">TDS of ₹${money(credit)} was already deducted on the advance, so it is not deducted again.</span>` : '',
+      tds194qText((t || pn.pricing?.totals)?.tds_194q),
+    ].filter(Boolean);
+    return `<div class="figures">
+        ${figure('Bill', x.bill_total)}
+        ${figure('GST', x.gst_total)}
+        ${figure('Total payable', x.gross_total, 'accent')}
+        ${figure('TDS', x.tds_total, 'minus', true)}
+        ${n(x.gst_on_hold_total) ? figure('GST on hold', x.gst_on_hold_total, 'minus', true) : ''}
+        ${n(x.advance_adjusted) ? figure('Advance adjusted', x.advance_adjusted, 'minus', true) : ''}
+        ${n(x.ld_amount) ? figure('LD', x.ld_amount, 'minus', true) : ''}
+        <div class="figure good"><div class="label">Net to pay now</div><div class="value">₹${money(x.amount_payable)}${unsaved ? '<span class="unsaved">unsaved</span>' : ''}</div></div>
+      </div>
+      <div class="pn-strip-notes">${notes.join('')}</div>`;
   }
 
   /** Where the vendor stands against the 194Q ₹50 lakh threshold. */
@@ -763,24 +788,33 @@ export function mountPayNotes(ctx) {
     return `<div class="muted">194Q: purchases from this vendor earlier this year ₹${money(q.prior)} of the ₹${money(q.threshold)} threshold; ${state}.${advance}</div>`;
   }
 
+  /** A line's fields, from its row and the folded row under it. */
   function readLine(tr) {
     const line = { id: tr.dataset.line ? Number(tr.dataset.line) : null, source_note_item_id: tr.dataset.source || null };
-    tr.querySelectorAll('input[name]').forEach((input) => { line[input.name] = input.type === 'checkbox' ? input.checked : input.value; });
+    const extra = tr.nextElementSibling?.classList.contains('pn-line-more') ? [tr.nextElementSibling] : [];
+    for (const row of [tr, ...extra]) {
+      row.querySelectorAll('input[name]').forEach((input) => { line[input.name] = input.type === 'checkbox' ? input.checked : input.value; });
+    }
     return line;
   }
+
+  const lineRows = (table) => [...table.querySelectorAll('tbody tr.pn-line')];
 
   /** Reprices everything on screen from what is typed now. */
   function recalcPayNote(pn) {
     const table = el('pn-lines');
     if (!table) return;
-    const rows = [...table.querySelectorAll('tbody tr')];
-    const { lines, totals } = computePayNote(rows.map(readLine), liveContext(pn));
+    const rows = lineRows(table);
+    const read = rows.map(readLine);
+    const { lines, totals } = computePayNote(read, liveContext(pn));
     rows.forEach((tr, index) => {
       const line = lines[index];
+      const extra = tr.nextElementSibling;
       tr.querySelector('[data-total]').textContent = money(line.gross_amount);
       tr.querySelector('[data-net]').textContent = money(line.net_payable);
+      tr.querySelector('[data-summary]').textContent = lineSummary({ ...read[index], gst_on_hold: line.gst_on_hold });
       for (const [field, autoOf] of Object.entries(AUTO_OF)) {
-        const box = tr.querySelector(`[name=${field}]`);
+        const box = tr.querySelector(`[name=${field}]`) || extra?.querySelector(`[name=${field}]`);
         if (box) box.placeholder = field.includes('rate') ? `${n(autoOf(line))}` : money(autoOf(line));
       }
     });
@@ -807,12 +841,27 @@ export function mountPayNotes(ctx) {
       }
       recalcPayNote(pn);
     });
+    const toggle = (button, open) => {
+      button.setAttribute('aria-expanded', String(open));
+      button.closest('tr').nextElementSibling.hidden = !open;
+    };
+    table.querySelectorAll('[data-more]').forEach((button) => button.addEventListener('click', () => {
+      toggle(button, button.getAttribute('aria-expanded') !== 'true');
+    }));
+    el('pn-more-all')?.addEventListener('click', (event) => {
+      const buttons = [...table.querySelectorAll('[data-more]')];
+      const open = buttons.some((button) => button.getAttribute('aria-expanded') !== 'true');
+      buttons.forEach((button) => toggle(button, open));
+      event.currentTarget.textContent = open ? 'Hide the tax detail' : 'Show every line\'s tax detail';
+    });
     table.querySelectorAll('[data-remove-line]').forEach((button) => button.addEventListener('click', () => {
-      button.closest('tr').remove();
+      const tr = button.closest('tr');
+      tr.nextElementSibling?.remove();
+      tr.remove();
       recalcPayNote(pn);
     }));
     el('add-line')?.addEventListener('click', async () => {
-      const items = [...table.querySelectorAll('tbody tr')].map(readLine);
+      const items = lineRows(table).map(readLine);
       const first = items[0] || {};
       items.push({
         description: 'New line', quantity: 1, rate: 0, gst_rate: 18, invoice_no: first.invoice_no || '', invoice_date: first.invoice_date || '',
@@ -825,13 +874,13 @@ export function mountPayNotes(ctx) {
     });
     el('save-lines')?.addEventListener('click', async () => {
       try {
-        await api.put(`/paynotes/${pn.id}/items`, { items: [...table.querySelectorAll('tbody tr')].map(readLine) });
+        await api.put(`/paynotes/${pn.id}/items`, { items: lineRows(table).map(readLine) });
         toast('Lines saved.', 'good');
         await refresh(pn.id);
       } catch (error) { showError(error); }
     });
     el('save-tax')?.addEventListener('click', async () => {
-      const items = [...table.querySelectorAll('tbody tr')].map(readLine).map((line) => Object.fromEntries(
+      const items = lineRows(table).map(readLine).map((line) => Object.fromEntries(
         Object.entries(line).filter(([key]) => key === 'id' || ACCOUNTS_FIELDS.includes(key)),
       ));
       const body = { items };
@@ -845,7 +894,7 @@ export function mountPayNotes(ctx) {
     el('acc-advance')?.addEventListener('input', () => {
       const context = liveContext(pn);
       if (context.advance) context.advance.override = el('acc-advance').value === '' ? null : el('acc-advance').value;
-      const rows = [...table.querySelectorAll('tbody tr')].map(readLine);
+      const rows = lineRows(table).map(readLine);
       el('pn-totals').innerHTML = totalsText(pn, computePayNote(rows, context).totals, true);
     });
     if (!preparerEdits && !accountsEdits) table.querySelectorAll('input').forEach((input) => { input.disabled = true; });
@@ -860,27 +909,38 @@ export function mountPayNotes(ctx) {
         <a href="/api/files/${f.id}" target="_blank" rel="noopener">${esc(f.original_name)}</a>
         <span class="muted">${fmtDateTime(f.uploaded_at)}</span>
         ${canAdd && (isMe(f.uploaded_by) || isAdmin()) ? `<button class="btn small ghost" data-remove-file="${f.id}">Remove</button>` : ''}
-      </li>`).join('')}</ul>` : '<p class="muted">None.</p>'}`;
+      </li>`).join('')}</ul>` : '<p class="muted">None yet.</p>'}`;
     };
-    return `<div class="card"><header><h2>Invoice and supporting documents</h2></header><div class="card-body">
-      <p class="muted">For checking online only; they are not printed with the Pay Note.</p>
-      ${group('invoice', 'Vendor invoice')}
-      ${group('supporting', 'Supporting documents')}
-      ${canAdd ? `<form id="pn-upload" class="hstack flex-wrap mt-2">
-        <select name="kind"><option value="invoice">Vendor invoice</option><option value="supporting">Supporting document</option></select>
-        <input type="file" name="files" multiple required>
-        <button class="btn" type="submit">Upload</button></form>` : ''}
+    return `<div class="card"><header><h2>Invoice and supporting documents</h2><span class="spacer"></span>
+      <span class="muted text-sm">For checking online; not printed with the Pay Note</span></header><div class="card-body">
+      <div class="grid-2">
+        <div>${group('invoice', 'Vendor invoice')}</div>
+        <div>${group('supporting', 'Supporting documents')}</div>
+      </div>
+      ${canAdd ? `<form id="pn-upload" class="upload-row">
+        <label class="m-0 field"><span>Add as</span>
+          <select name="kind"><option value="invoice">Vendor invoice</option><option value="supporting">Supporting document</option></select></label>
+        ${dropZone({ id: 'pn-dropzone', title: 'Drop files here, or click to choose', hint: 'They upload straight away.' })}
+      </form>` : ''}
     </div></div>`;
   }
 
   function wireFiles(pn) {
-    el('pn-upload')?.addEventListener('submit', async (event) => {
-      event.preventDefault();
+    const form = el('pn-upload');
+    wireDropZone(el('pn-dropzone'), async (files) => {
+      const body = new FormData();
+      body.append('kind', form.kind.value);
+      for (const file of files) body.append('files', file);
+      const zone = el('pn-dropzone');
+      zone.classList.add('busy');
       try {
-        await api.upload(`/paynotes/${pn.id}/files`, new FormData(event.target));
-        toast('Uploaded.', 'good');
+        await api.upload(`/paynotes/${pn.id}/files`, body);
+        toast(`Uploaded ${files.length} file${files.length === 1 ? '' : 's'}.`, 'good');
         await refresh(pn.id);
-      } catch (error) { showError(error); }
+      } catch (error) {
+        zone.classList.remove('busy');
+        showError(error);
+      }
     });
     view().querySelectorAll('[data-remove-file]').forEach((button) => button.addEventListener('click', async () => {
       try {
@@ -894,7 +954,7 @@ export function mountPayNotes(ctx) {
     const dis = editable ? '' : 'disabled';
     const verified = Boolean(pn.accounts_verified_at);
     return `<div class="card"><header><h2>Accounts</h2></header><div class="card-body">
-      <form id="pn-accounts">
+      <form id="pn-accounts" class="${editable ? '' : 'is-readonly'}">
         ${pn.exceeds_approved ? `<label class="field"><span><b>Purchases exceed the approved value</b> — Accounts acknowledgement (required)</span>
           <textarea name="excess_ack_remark" rows="2" ${dis}>${esc(pn.excess_ack_remark || '')}</textarea></label>` : ''}
         <label class="field"><span>Accounts remark</span><textarea name="accounts_remark" rows="2" ${dis}>${esc(pn.accounts_remark || '')}</textarea></label>
@@ -1064,7 +1124,7 @@ export function mountPayNotes(ctx) {
     const l = pn.summary.ledger;
     const row = (label, value, strong = false) => `<tr><td>${label}</td><td class="num">${strong ? `<b>${value}</b>` : value}</td></tr>`;
     return `<div class="card"><header><h2>Where the note stands</h2></header><div class="card-body tight">
-      <table class="data">
+      <table class="data fit">
         ${row('Approved (gross)', money(l.approved_gross))}
         ${row('Approved net payable', money(l.approved_net))}
         ${row('Purchased to date (invoiced)', money(l.purchased_gross))}
