@@ -9,6 +9,7 @@
 import { mountPayNotes } from './paynotes.js';
 import { mountDashboard } from './dashboard.js';
 import { pdfViewer, mountPdfViewer } from './pdf-viewer.js';
+import { mountList, filterChips } from './list-table.js';
 
 const api = {
   async call(path, { method = 'GET', body, form } = {}) {
@@ -524,7 +525,7 @@ async function route() {
     } else if (section === 'inbox') {
       await dashboard.renderInbox();
     } else if (section === 'masters') {
-      await renderMasters();
+      await renderMasters(id);
     } else if (section === 'dashboard') {
       await dashboard.renderDashboard();
     } else {
@@ -657,71 +658,111 @@ function setInboxCount(total) {
 // Note list
 // ---------------------------------------------------------------------------
 
+/** The list's status groups, as filter chips. */
+const NOTE_GROUPS = [
+  ['all', 'All', () => true],
+  ['draft', 'Drafts', (n) => n.status === 'draft' && !n.edit_request_pending],
+  ['approval', 'In approval', (n) => /^pending_(check|accounts|verify|approval)$/.test(n.status) && !n.edit_request_pending],
+  ['returned', 'Returned', (n) => ['on_hold', 'rejected'].includes(n.status) || n.edit_request_pending],
+  ['payment', 'In payment', (n) => ['approved', 'pending_closure'].includes(n.status)],
+  ['closed', 'Closed', (n) => n.status === 'closed'],
+];
+const STATUS_ORDER = ['draft', 'pending_check', 'pending_accounts', 'pending_verify', 'pending_approval', 'on_hold', 'rejected', 'approved', 'pending_closure', 'closed'];
+
+/** Every note the person can see, a page of 200 at a time. */
+async function loadAllNotes() {
+  const all = [];
+  for (let offset = 0; offset < 10000; offset += 200) {
+    const { notes } = await api.get(`/notes?limit=200&offset=${offset}`);
+    all.push(...notes);
+    if (notes.length < 200) break;
+  }
+  return all;
+}
+
+/** Text that a search matches against. */
+const haystack = (...parts) => parts.filter(Boolean).join(' ').toLowerCase();
+
 async function renderList() {
   loading('Loading approval notes…');
 
-  const { notes } = await api.get('/notes?limit=100');
+  const notes = await loadAllNotes();
   const canCreate = ['preparer', 'checker', 'verifier', 'accounts', 'approver', 'admin'].includes(state.user.role);
+  const filters = state.noteFilters || (state.noteFilters = { group: 'all', project: '', q: '' });
+  const projects = [...new Set(notes.map((n) => n.project_name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  if (filters.project && !projects.includes(filters.project)) filters.project = '';
 
   view().innerHTML = `
     ${pageHeader({
       title: 'Approval notes',
-      subtitle: 'Every note you can see, newest first.',
-      actions: `<input type="search" id="search" placeholder="Search subject or number…" aria-label="Search notes">
-        ${canCreate ? '<button class="btn primary" id="new-note">New note</button>' : ''}`,
+      subtitle: `${notes.length} note${notes.length === 1 ? '' : 's'} you can see. Most recently changed first; choose a column to sort.`,
+      actions: canCreate ? '<button class="btn primary" id="new-note">New note</button>' : '',
     })}
+    <div class="filter-bar">
+      <div id="note-chips"></div>
+      <span class="spacer"></span>
+      ${projects.length > 1 ? `<select id="note-project" aria-label="Project">
+        <option value="">All projects</option>
+        ${projects.map((p) => `<option ${p === filters.project ? 'selected' : ''}>${esc(p)}</option>`).join('')}
+      </select>` : ''}
+      <input type="search" id="search" placeholder="Search number, subject, vendor…" aria-label="Search notes" value="${esc(filters.q)}">
+    </div>
     <div class="card">
-      <div class="card-body tight" id="list-body">${listTable(notes, canCreate)}</div>
+      <div class="card-body tight" id="list-body"></div>
     </div>`;
 
-  el('new-note')?.addEventListener('click', newNoteDialog);
-
-  el('search')?.addEventListener('input', debounce(async (event) => {
-    const q = event.target.value.trim();
-    const result = await api.get(`/notes?limit=100${q ? `&q=${encodeURIComponent(q)}` : ''}`);
-    el('list-body').innerHTML = listTable(result.notes, canCreate, q);
-    wireRows();
-  }, 250));
-
-  wireRows();
-}
-
-function wireRows() {
-  view().querySelectorAll('tr[data-id]').forEach((tr) => {
-    tr.addEventListener('click', () => go(`#notes/${tr.dataset.id}`));
-  });
-  view().querySelector('#empty-new-note')?.addEventListener('click', newNoteDialog);
-}
-
-function listTable(notes, canCreate = false, query = '') {
-  if (!notes.length) {
-    return query
-      ? emptyState('No notes match', `Nothing has "${query}" in its subject or number.`, '', 'search')
+  const list = mountList(el('list-body'), {
+    label: 'notes',
+    href: (note) => `#notes/${note.id}`,
+    empty: () => (filters.q || filters.project || filters.group !== 'all'
+      ? emptyState('No notes match', 'Try another filter, or clear the search.', '<button class="btn" id="clear-filters">Clear filters</button>', 'search')
       : emptyState('No approval notes yet', 'Notes appear here once someone starts one.',
-        canCreate ? '<button class="btn primary" id="empty-new-note">New note</button>' : '', 'doc');
-  }
+        canCreate ? '<button class="btn primary" id="empty-new-note">New note</button>' : '', 'doc')),
+    columns: [
+      { key: 'note_no', label: 'Number', cls: 'nowrap', cell: (note) => `<span class="mono">${esc(note.note_no || `#${note.id}`)}</span>
+        ${note.requisition_no ? `<div class="muted mono" title="Reqflow requisition">${esc(note.requisition_no)}</div>` : ''}` },
+      { key: 'note_date', label: 'Date', cls: 'nowrap', defaultDir: 'desc', cell: (note) => fmtDate(note.note_date) },
+      { key: 'subject', label: 'Subject', cls: 'cell-clip', cell: (note) => `<span class="ellipsis" title="${esc(note.subject)}">${esc(note.subject || '—')}</span>
+        ${Number(note.unreviewed_count) > 0
+          ? `<span class="badge bad mt-1">${note.unreviewed_count} unconfirmed quotation${Number(note.unreviewed_count) === 1 ? '' : 's'}</span>` : ''}` },
+      { key: 'project_name', label: 'Project', cell: (note) => `<span class="clip" title="${esc(note.project_name || '')}">${esc(note.project_name || '—')}</span>` },
+      { key: 'selected_vendor', label: 'Vendor', cell: (note) => `<span class="clip" title="${esc(note.selected_vendor || '')}">${esc(note.selected_vendor || '—')}</span>` },
+      { key: 'basic_amount', label: 'Value (₹)', cls: 'num', thCls: 'right', defaultDir: 'desc', sort: (note) => Number(note.basic_amount) || 0, cell: (note) => money(note.basic_amount, 0) },
+      { key: 'quotation_count', label: 'Quotes', cls: 'num', thCls: 'right', defaultDir: 'desc', sort: (note) => Number(note.quotation_count) || 0, cell: (note) => note.quotation_count },
+      { key: 'status', label: 'Status', sort: (note) => STATUS_ORDER.indexOf(note.status), cell: listStatusBadge },
+    ],
+  });
 
-  return `<table class="data">
-    <thead><tr>
-      <th>Number</th><th>Date</th><th>Subject</th><th>Project</th>
-      <th>Vendor</th><th class="right">Value (₹)</th><th class="right">Quotes</th><th>Status</th>
-    </tr></thead>
-    <tbody>${notes.map((note) => `
-      <tr data-id="${note.id}" class="clickable">
-        <td class="nowrap"><span class="mono">${esc(note.note_no || `#${note.id}`)}</span>
-          ${note.requisition_no ? `<div class="muted mono" title="Reqflow requisition">${esc(note.requisition_no)}</div>` : ''}</td>
-        <td class="nowrap">${fmtDate(note.note_date)}</td>
-        <td class="cell-clip"><span class="ellipsis" title="${esc(note.subject)}">${esc(note.subject || '—')}</span>
-          ${Number(note.unreviewed_count) > 0
-            ? `<span class="badge bad mt-1">${note.unreviewed_count} unconfirmed quotation${Number(note.unreviewed_count) === 1 ? '' : 's'}</span>`
-            : ''}</td>
-        <td>${esc(note.project_name || '—')}</td>
-        <td>${esc(note.selected_vendor || '—')}</td>
-        <td class="num">${money(note.basic_amount, 0)}</td>
-        <td class="num">${note.quotation_count}</td>
-        <td>${listStatusBadge(note)}</td>
-      </tr>`).join('')}
-    </tbody></table>`;
+  const apply = () => {
+    const q = filters.q.toLowerCase();
+    const base = notes.filter((n) => (!filters.project || n.project_name === filters.project)
+      && (!q || haystack(n.note_no, n.subject, n.requisition_no, n.selected_vendor, n.project_name, n.preparer_name).includes(q)));
+    const groups = NOTE_GROUPS.map(([key, label, test]) => ({ key, label, count: base.filter(test).length }))
+      .filter((g) => g.key === 'all' || g.count || g.key === filters.group);
+    el('note-chips').innerHTML = filterChips(groups, filters.group, 'Status');
+    const test = NOTE_GROUPS.find(([key]) => key === filters.group)?.[2] || (() => true);
+    list.set(base.filter(test));
+  };
+
+  el('note-chips').addEventListener('click', (event) => {
+    const chip = event.target.closest('[data-chip]');
+    if (!chip) return;
+    filters.group = chip.dataset.chip;
+    apply();
+  });
+  el('note-project')?.addEventListener('change', (event) => { filters.project = event.target.value; apply(); });
+  el('search').addEventListener('input', debounce((event) => { filters.q = event.target.value.trim(); apply(); }, 150));
+  el('new-note')?.addEventListener('click', newNoteDialog);
+  el('list-body').addEventListener('click', (event) => {
+    if (event.target.closest('#empty-new-note')) newNoteDialog();
+    if (event.target.closest('#clear-filters')) {
+      Object.assign(filters, { group: 'all', project: '', q: '' });
+      el('search').value = '';
+      if (el('note-project')) el('note-project').value = '';
+      apply();
+    }
+  });
+  apply();
 }
 
 const truncate = (value, length) => {
@@ -3306,7 +3347,7 @@ const roleHelp = () => `<details class="pull-up">
 function usersCard(users) {
   const isAdmin = state.user.role === 'admin';
   const neverSet = users.filter((u) => u.is_active && !u.password_changed_at).length;
-  const securityColumns = isAdmin ? '<th>Own password set</th><th>Status</th><th></th>' : '';
+  const securityColumns = isAdmin ? '<th>Own password</th><th>Status</th><th></th>' : '';
 
   return `
   <div class="card">
@@ -3316,10 +3357,9 @@ function usersCard(users) {
     </header>
 
     ${neverSet && isAdmin ? `<div class="pb-0 card-body">
-      <div class="m-0 notice amber"><strong>${neverSet} account(s) are on a password someone else knows</strong>
-      Either the shared password from installation, or one an administrator set for them. Ask each person to sign in and
-      set their own under <b>${esc(state.user.full_name)} → Change password</b>. Until they do, that account is only as
-      private as the password you handed over.</div>
+      <div class="m-0 notice amber row-notice"><span><b>${neverSet} ${neverSet === 1 ? 'person has' : 'people have'} not set their own password yet.</b>
+        Ask them to sign in and change it.</span>
+        ${info('Their account is on the shared installation password, or one an administrator set for them, so it is only as private as the password that was handed over. Each person sets their own under their name → Change password.', { label: 'Why this matters' })}</div>
     </div>` : ''}
 
     <div class="card-body tight">
@@ -3335,10 +3375,10 @@ function usersCard(users) {
           <td>${esc(u.designation || '—')}</td>
           <td>${esc(roleLabel(u.role))}</td>
           ${isAdmin ? `<td>${u.password_changed_at
-            ? `<span class="badge approved">${fmtDate(u.password_changed_at)}</span>`
-            : '<span class="badge bad">not yet</span>'}</td>
-          <td>${u.is_active ? '<span class="badge good">Active</span>' : '<span class="badge draft">Inactive</span>'}</td>
-          <td class="shrink"><button class="btn small" data-edit-user="${u.id}">Edit</button></td>` : ''}
+            ? `<span class="muted">Set ${fmtDate(u.password_changed_at)}</span>`
+            : statusChip('Not yet', 'pending')}</td>
+          <td>${u.is_active ? statusChip('Active', 'good') : statusChip('Inactive', 'draft')}</td>
+          <td class="shrink"><button class="btn small ghost" data-edit-user="${u.id}">Edit</button></td>` : ''}
         </tr>`).join('')}</tbody>
       </table>
     </div>
@@ -3477,7 +3517,12 @@ function changePasswordDialog() {
   });
 }
 
-async function renderMasters() {
+/** A requisition's Reqflow status as a chip with a tone that means something. */
+const REQ_TONE = { completed: 'good', approved: 'approved', assigned: 'pending', in_progress: 'pending', pending_approver: 'pending', rejected: 'rejected' };
+
+const MASTER_TABS = [['people', 'People'], ['vendors', 'Vendors'], ['projects', 'Projects'], ['requisitions', 'Requisitions']];
+
+async function renderMasters(tab) {
   loading();
   const [{ vendors }, { projects }, { requisitions }] = await Promise.all([
     api.get('/integrations/siteerp/vendors'), api.get('/integrations/reqflow/projects'),
@@ -3489,58 +3534,75 @@ async function renderMasters() {
   const { users } = await api.get('/auth/users').catch(() => ({ users: [] }));
   state.users = users;
 
+  const active = MASTER_TABS.some(([key]) => key === tab) ? tab : 'people';
+  const counts = { people: users.length, vendors: vendors.length, projects: projects.length, requisitions: requisitions.length };
+
+  const bodies = {
+    people: () => usersCard(users),
+    vendors: () => `<div class="card">
+      <header><h2>Vendors from SiteERP</h2><span class="spacer"></span>
+        <input type="search" id="vendor-search" class="w-auto" placeholder="Search name, GSTIN, PAN…" aria-label="Search vendors">
+        ${info('SiteERP is the live source of truth. Add or update vendor records there; Approval Notes reads them and keeps no separate vendor master.')}</header>
+      <div class="card-body tight" id="vendor-list"></div>
+    </div>`,
+    projects: () => `<div class="card">
+      <header><h2>Projects from Reqflow</h2><span class="spacer"></span>${info('Projects come from Reqflow. A note takes its project from the requisition it is raised against.')}</header>
+      <div class="card-body tight" id="project-list"></div>
+    </div>`,
+    requisitions: () => `<div class="card">
+      <header><h2>Recent Reqflow requisitions</h2><span class="spacer"></span><span class="muted text-sm">The 20 most recently changed</span></header>
+      <div class="card-body tight">
+        ${requisitions.length ? `<table class="data"><thead><tr><th>Number</th><th>Raised</th><th>Purpose</th><th>Status</th></tr></thead>
+          <tbody>${requisitions.map((r) => `<tr>
+            <td class="mono nowrap">${esc(r.ref_number)}</td>
+            <td class="nowrap">${fmtDate(r.requisition_date)}</td>
+            <td class="cell-clip"><span class="ellipsis" title="${esc(r.purpose || '')}">${esc(r.purpose || '—')}</span></td>
+            <td>${statusChip(humanize(r.source_status), REQ_TONE[r.source_status] || 'draft')}</td>
+          </tr>`).join('')}</tbody></table>` : emptyState('No requisitions', 'Reqflow returned none.', '', 'doc')}
+      </div>
+    </div>`,
+  };
+
   view().innerHTML = `
   ${pageHeader({ title: 'Masters', subtitle: 'People who use Approval Notes, and the vendors, projects and requisitions it reads from SiteERP and Reqflow.' })}
+  <div class="tabs" role="tablist">${MASTER_TABS.map(([key, label]) => `
+    <a class="tab ${key === active ? 'active' : ''}" role="tab" aria-selected="${key === active}" href="#masters/${key}">${esc(label)}<span class="count">${counts[key]}</span></a>`).join('')}</div>
+  ${bodies[active]()}`;
 
-  ${usersCard(users)}
-
-  <div class="card">
-    <header><h2>Vendors from SiteERP</h2><span class="spacer"></span>
-      <span class="muted">Live source of truth · ${vendors.length} active</span></header>
-    <div class="card-body tight">
-      <table class="data">
-        <thead><tr><th>Vendor code</th><th>Name</th><th>Contact</th><th>Phone / email</th><th>GSTIN</th><th>PAN</th></tr></thead>
-        <tbody>${vendors.map((v) => `<tr>
-          <td class="mono">${esc(v.vendor_code || '—')}</td>
-          <td><b>${esc(v.name)}</b></td>
-          <td>${esc(v.contact_person || '—')}</td>
-          <td>${esc(v.phone || '—')}${v.email ? `<br><span class="muted">${esc(v.email)}</span>` : ''}</td>
-          <td class="mono">${esc(v.gst_no || v.tax_identifier || '—')}</td>
-          <td class="mono">${esc(v.pan_no || '—')}</td>
-        </tr>`).join('')}</tbody>
-      </table>
-      <p class="pad-note muted">Add or update vendor records in SiteERP. AppNote reads them live and does not keep a separate editable vendor master.</p>
-    </div>
-  </div>
-
-  <div class="grid-2">
-    <div class="card">
-      <header><h3>Projects from Reqflow</h3></header>
-      <div class="card-body tight">
-        <table class="data"><thead><tr><th>Code</th><th>Name</th><th>Company ID</th></tr></thead>
-          <tbody>${projects.map((p) => `<tr>
-            <td class="mono">${esc(p.code || '—')}</td><td>${esc(p.name)}</td>
-            <td>${esc(p.company_id || '—')}</td>
-          </tr>`).join('')}</tbody></table>
-      </div>
-    </div>
-
-    <div class="card">
-      <header><h3>Recent Reqflow requisitions</h3></header>
-      <div class="card-body tight">
-        <table class="data"><thead><tr><th>Number</th><th>Raised</th><th>Purpose</th><th>Status</th></tr></thead>
-          <tbody>${requisitions.map((r) => `<tr>
-            <td class="mono">${esc(r.ref_number)}</td>
-            <td>${fmtDate(r.requisition_date)}</td>
-            <td>${esc(truncate(r.purpose, 44))}</td>
-            <td>${statusChip(humanize(r.source_status), r.source_status === 'approved' ? 'approved' : 'draft')}</td>
-          </tr>`).join('')}</tbody></table>
-      </div>
-    </div>
-  </div>`;
-
-  wireUsers();
-
+  if (active === 'people') wireUsers();
+  if (active === 'vendors') {
+    const list = mountList(el('vendor-list'), {
+      label: 'vendors',
+      sort: { key: 'name', dir: 'asc' },
+      empty: () => emptyState('No vendors match', 'SiteERP has no active vendor with that name or number.', '', 'search'),
+      columns: [
+        { key: 'vendor_code', label: 'Code', cls: 'mono nowrap', cell: (v) => esc(v.vendor_code || '—') },
+        { key: 'name', label: 'Name', cell: (v) => `<b>${esc(v.name)}</b>` },
+        { key: 'contact_person', label: 'Contact', cell: (v) => esc(v.contact_person || '—') },
+        { key: 'phone', label: 'Phone / email', sort: false, cell: (v) => `${esc(v.phone || '—')}${v.email ? `<br><span class="muted">${esc(v.email)}</span>` : ''}` },
+        { key: 'gst', label: 'GSTIN', cls: 'mono', sort: (v) => v.gst_no || v.tax_identifier, cell: (v) => esc(v.gst_no || v.tax_identifier || '—') },
+        { key: 'pan_no', label: 'PAN', cls: 'mono', cell: (v) => esc(v.pan_no || '—') },
+      ],
+    });
+    list.set(vendors);
+    el('vendor-search').addEventListener('input', debounce((event) => {
+      const q = event.target.value.trim().toLowerCase();
+      list.set(q ? vendors.filter((v) => [v.name, v.vendor_code, v.gst_no, v.tax_identifier, v.pan_no, v.contact_person]
+        .filter(Boolean).join(' ').toLowerCase().includes(q)) : vendors);
+    }, 150));
+  }
+  if (active === 'projects') {
+    mountList(el('project-list'), {
+      label: 'projects',
+      sort: { key: 'name', dir: 'asc' },
+      empty: () => emptyState('No projects', 'Reqflow returned none.', '', 'doc'),
+      columns: [
+        { key: 'code', label: 'Code', cls: 'mono', cell: (p) => esc(p.code || '—') },
+        { key: 'name', label: 'Name', cell: (p) => esc(p.name) },
+        { key: 'company_id', label: 'Company', cell: (p) => esc(p.company_id || '—') },
+      ],
+    }).set(projects);
+  }
 }
 
 // ---------------------------------------------------------------------------
