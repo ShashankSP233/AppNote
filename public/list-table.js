@@ -31,6 +31,7 @@ export function mountList(root, { columns, href, empty, pageSize = 50, sort = nu
   let page = 0;
   let sortKey = sort?.key || null;
   let sortDir = sort?.dir || 'asc';
+  const uid = Math.random().toString(36).slice(2, 8);
 
   const sorted = () => {
     if (!sortKey) return rows;
@@ -56,15 +57,26 @@ export function mountList(root, { columns, href, empty, pageSize = 50, sort = nu
       : esc(c.label)}</th>`;
   }).join('')}</tr></thead>`;
 
+  // On a phone the headings are hidden, so the sort is a picker instead.
+  const phoneSort = () => {
+    const sortable = columns.filter((c) => c.sort !== false);
+    if (!sortable.length) return '';
+    const option = (key, dir, text) => `<option value="${key}:${dir}" ${sortKey === key && sortDir === dir ? 'selected' : ''}>${esc(text)}</option>`;
+    return `<div class="list-sort"><label for="sort-${uid}">Sort by</label><select id="sort-${uid}" data-sort-select>
+      ${sortKey ? '' : '<option value="" selected>As listed</option>'}
+      ${sortable.map((c) => option(c.key, 'asc', `${c.label} ↑`) + option(c.key, 'desc', `${c.label} ↓`)).join('')}
+    </select></div>`;
+  };
+
   const draw = () => {
     if (!rows.length) { root.innerHTML = empty(); return; }
     const all = sorted();
     const pages = Math.ceil(all.length / pageSize);
     page = Math.min(page, pages - 1);
     const shown = all.slice(page * pageSize, (page + 1) * pageSize);
-    root.innerHTML = `<table class="data list-table">${head()}<tbody>${shown.map((row) => {
+    root.innerHTML = `${phoneSort()}<table class="data list-table">${head()}<tbody>${shown.map((row) => {
       const link = href?.(row);
-      return `<tr ${link ? `class="clickable" data-href="${esc(link)}" tabindex="0"` : ''}>${columns.map((c) => `<td class="${c.cls || ''}">${c.cell(row)}</td>`).join('')}</tr>`;
+      return `<tr ${link ? `class="clickable" data-href="${esc(link)}" tabindex="0"` : ''}>${columns.map((c) => `<td class="${c.cls || ''}" data-label="${esc(c.label)}">${c.cell(row)}</td>`).join('')}</tr>`;
     }).join('')}</tbody></table>
     ${pages > 1 ? `<div class="pager">
       <span class="muted">${page * pageSize + 1}–${Math.min(all.length, (page + 1) * pageSize)} of ${all.length} ${esc(label)}</span>
@@ -94,6 +106,13 @@ export function mountList(root, { columns, href, empty, pageSize = 50, sort = nu
     if (event.target.closest('a, button, input, select')) return;
     const tr = event.target.closest('tr[data-href]');
     if (tr) location.hash = tr.dataset.href;
+  });
+  root.addEventListener('change', (event) => {
+    if (!event.target.matches('[data-sort-select]') || !event.target.value) return;
+    [sortKey, sortDir] = event.target.value.split(':');
+    page = 0;
+    draw();
+    root.querySelector('[data-sort-select]')?.focus();
   });
   root.addEventListener('keydown', (event) => {
     const tr = event.target.closest?.('tr[data-href]');

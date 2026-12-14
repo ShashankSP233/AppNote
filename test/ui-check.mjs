@@ -232,9 +232,13 @@ async function main() {
 
   // --- Masters -------------------------------------------------------------
   console.log('\n7. Masters');
-  await tap('.nav-link[data-section=masters]');
-  await page.waitForSelector('table.data', { timeout: 8000 });
-  ok('masters screen renders');
+  // Masters is for administrators: Accounts neither sees the link nor reaches the page.
+  const mastersLink = await page.$eval('.nav-link[data-section=masters]', (n) => n.offsetParent !== null);
+  mastersLink ? bad('Masters link shown to a non-admin') : ok('Masters hidden from a non-admin');
+  await page.goto(`${BASE}/#masters`, { waitUntil: 'networkidle0' });
+  await new Promise((r) => setTimeout(r, 1500));
+  const landed = await page.evaluate(() => location.hash);
+  landed === '#dashboard' ? ok('#masters sends a non-admin to Home') : bad(`non-admin reached ${landed}`);
   await page.screenshot({ path: `${SHOTS}/13-masters.png`, fullPage: true });
 
   // --- Mobile --------------------------------------------------------------
