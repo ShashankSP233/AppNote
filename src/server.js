@@ -99,6 +99,17 @@ app.get('/shared/:file', (req, res, next) => {
   return res.sendFile(path.join(__dirname, req.params.file));
 });
 
+// The in-page PDF viewer draws documents with pdf.js. Only its two browser
+// builds are exposed, straight from the installed package.
+const PDFJS_BUILD = path.join(path.dirname(fileURLToPath(import.meta.resolve('pdfjs-dist/package.json'))), 'build');
+const PDFJS_FILES = new Set(['pdf.min.mjs', 'pdf.worker.min.mjs']);
+app.get('/vendor/pdfjs/:file', (req, res, next) => {
+  if (!PDFJS_FILES.has(req.params.file)) return next();
+  res.type('application/javascript');
+  res.set('Cache-Control', isProduction ? 'public, max-age=86400' : 'no-cache');
+  return res.sendFile(path.join(PDFJS_BUILD, req.params.file));
+});
+
 app.use(express.static(path.join(__dirname, '..', 'public'), {
   maxAge: isProduction ? '1h' : 0,
 }));

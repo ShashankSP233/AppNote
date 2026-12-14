@@ -8,6 +8,7 @@
 
 import { mountPayNotes } from './paynotes.js';
 import { mountDashboard } from './dashboard.js';
+import { pdfViewer, mountPdfViewer } from './pdf-viewer.js';
 
 const api = {
   async call(path, { method = 'GET', body, form } = {}) {
@@ -905,74 +906,181 @@ const editing = (note) => editable(note) && Number(state.editModeNoteId) === Num
  * approval level checks and signs this, so reviewers open the note here.
  */
 function documentTab(note) {
+  view().classList.add('doc-wide');
+  const { myTurn } = workflowContext(note);
   return `
   <div class="doc-review">
-    ${pdfPane(`/api/notes/${note.id}/document?inline=1`, 'Approval note')}
-    <aside class="doc-review-side">
+    ${pdfViewer({ src: `/api/notes/${note.id}/document?inline=1`, title: 'Approval note', downloadName: `Approval-Note-${note.id}.pdf` })}
+    <aside class="doc-review-side" id="decision-panel">
+      ${noteDecisionCard(note)}
       <div class="card">
-        <header><h3>Decision</h3></header>
-        <div class="card-body">${workflowActions(note)}</div>
-      </div>
-      <div class="card">
-        <header><h3>Progress</h3></header>
+        <header><h3>Approval progress</h3></header>
         <div class="card-body">${workflowProgress(note)}</div>
       </div>
     </aside>
-  </div>`;
+  </div>
+  ${myTurn ? decisionBar() : ''}`;
 }
 
 WIRE.document = (note) => {
-  wirePdfPane();
+  mountPdfViewer(view().querySelector('.pdfv'));
   wireWorkflowActions(note);
 };
 
+// --- The decision panel, shared with Pay Notes ------------------------------
+
+/** Days since a moment, for "waiting 3 days". */
+const daysSince = (value) => (value ? Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 86400000)) : null);
+const daysLabel = (n) => (n == null ? '' : n === 0 ? 'today' : `${n} day${n === 1 ? '' : 's'}`);
+
 /**
- * A printed document shown in the page, for reviewers to read before they
- * decide. The page widens to give it room; it can also fill the window or
- * open in a tab of its own.
+ * The reviewer's card: what this is, then one clear Approve and the two
+ * heavier choices behind it. Buttons carry data-act and are wired by
+ * wireDecision(), so the mobile bar can share them.
  */
-function pdfPane(src, title) {
-  view().classList.add('doc-wide');
+function decisionPanel({ myTurn, stageLabel = '', days = null, facts = [], notices = '', canRequestEdits = false, correction = false, body = '' }) {
   return `
-    <div class="card doc-review-pdf" id="doc-review-pdf">
-      <div class="doc-review-bar">
-        <span class="muted">${esc(title)}</span>
-        <span class="spacer"></span>
-        <a class="btn small ghost" href="${src}" target="_blank" rel="noopener">Open in new tab</a>
-        <button class="btn small" type="button" id="doc-review-expand">Full screen</button>
-      </div>
-      <div class="doc-review-frame-wrap">
-        <div class="doc-review-loading" id="doc-review-loading"><span class="spinner"></span> Preparing the document…</div>
-        <iframe id="doc-review-frame" title="${esc(title)}" src="${src}#view=FitH&navpanes=0"></iframe>
+    <div class="card decision">
+      <header><h3>${myTurn ? 'Your decision' : 'Status'}</h3>
+        ${myTurn && days != null ? `<span class="spacer"></span>${statusChip(`Waiting ${daysLabel(days)}`, days >= 7 ? 'rejected' : 'pending')}` : ''}</header>
+      <div class="card-body">
+        ${myTurn ? `<p class="decision-stage">Waiting on you at the <b>${esc(stageLabel)}</b> stage.</p>` : ''}
+        ${facts.length ? `<dl class="decision-facts">${facts.filter(([, v]) => v).map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${value}</dd></div>`).join('')}</dl>` : ''}
+        ${notices}
+        ${myTurn ? `
+          <div class="decision-actions">
+            <button class="btn good large wide" type="button" data-act="approve">Approve</button>
+            <div class="decision-secondary">
+              <button class="btn" type="button" data-act="hold">Put on hold</button>
+              <button class="btn danger-outline" type="button" data-act="reject">Reject</button>
+            </div>
+            ${canRequestEdits ? '<button class="btn ghost wide" type="button" data-act="edits">Request edits from the preparer</button>' : ''}
+          </div>
+          ${correction ? '<p class="decision-correct"><button class="link-btn" type="button" data-act="correct">Make a correction yourself →</button></p>' : ''}` : ''}
+        ${body}
       </div>
     </div>`;
 }
 
-function wirePdfPane() {
-  const frame = el('doc-review-frame');
-  const pane = el('doc-review-pdf');
-  const expand = el('doc-review-expand');
-  frame.addEventListener('load', () => {
-    const loadingNote = el('doc-review-loading');
-    if (!loadingNote) return;
-    // A failed build comes back as a JSON error rather than a PDF.
-    let failed = false;
-    try { failed = /json/.test(frame.contentDocument?.contentType || ''); } catch { /* the PDF viewer may not expose its document */ }
-    if (failed) loadingNote.textContent = 'The document could not be prepared. Try Download PDF, or check the other tabs.';
-    else loadingNote.remove();
+/** On a phone or tablet the three decisions stay at the bottom of the screen. */
+const decisionBar = () => `
+  <div class="decision-bar" role="group" aria-label="Your decision">
+    <button class="btn good" type="button" data-act="approve">Approve</button>
+    <button class="btn" type="button" data-act="hold">Hold</button>
+    <button class="btn danger-outline" type="button" data-act="reject">Reject</button>
+    <button class="btn ghost" type="button" data-act="details" aria-label="Show the decision panel">Details</button>
+  </div>`;
+
+/**
+ * Asks for the words a decision needs, in a dialog. onConfirm gets the text;
+ * if it throws, the dialog stays open with the error.
+ */
+function decisionDialog({ title, intro = '', label, required, placeholder = '', confirmLabel, tone = 'primary', onConfirm }) {
+  openModal(title, `
+    <form id="decision-form">
+      ${intro ? `<p>${intro}</p>` : ''}
+      <div class="field"><span>${esc(label)}${required ? '' : ' <span class="muted">(optional)</span>'}</span>
+        <textarea name="text" rows="4" ${required ? 'required' : ''} placeholder="${esc(placeholder)}"></textarea></div>
+      <div class="modal-actions">
+        <button class="btn" type="button" id="decision-cancel">Cancel</button>
+        <button class="btn ${tone}" type="submit">${esc(confirmLabel)}</button>
+      </div>
+    </form>`);
+  const form = el('decision-form');
+  form.text.focus();
+  el('decision-cancel').addEventListener('click', closeModal);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const text = form.text.value.trim();
+    if (required && !text) { form.text.focus(); return; }
+    const submit = form.querySelector('[type=submit]');
+    submit.classList.add('busy');
+    try {
+      await onConfirm(text);
+      closeModal();
+    } catch (error) {
+      showError(error);
+    } finally {
+      submit.classList.remove('busy');
+    }
   });
-  const setExpanded = (on) => {
-    pane.classList.toggle('expanded', on);
-    document.body.classList.toggle('doc-expanded', on);
-    expand.textContent = on ? 'Close full screen' : 'Full screen';
-  };
-  expand.addEventListener('click', () => setExpanded(!pane.classList.contains('expanded')));
-  const onKey = (event) => {
-    if (!document.body.contains(pane)) { document.removeEventListener('keydown', onKey); return; }
-    if (event.key === 'Escape' && pane.classList.contains('expanded')) setExpanded(false);
-  };
-  document.addEventListener('keydown', onKey);
 }
+
+/**
+ * Wires the decision buttons (panel and mobile bar alike). After a decision
+ * the reviewer goes back to their Inbox, where the next item is waiting.
+ */
+function wireDecision({ subject, stageLabel, decide, requestEdits, correct }) {
+  const after = async (message) => {
+    toast(message, 'good');
+    refreshInboxCount();
+    go('#inbox');
+  };
+  const actions = {
+    approve: () => decisionDialog({
+      title: `Approve ${subject}?`,
+      intro: `Your approval at the ${esc(stageLabel)} stage is recorded with your name.`,
+      label: 'Comment', required: false, confirmLabel: 'Approve', tone: 'good',
+      onConfirm: async (text) => { await decide('approved', text); await after(`${subject} approved.`); },
+    }),
+    hold: () => decisionDialog({
+      title: `Put ${subject} on hold?`,
+      intro: 'The note stops here until it is put back into the flow.',
+      label: 'Why is it on hold?', required: true, placeholder: 'For example: waiting for the revised delivery schedule.',
+      confirmLabel: 'Put on hold',
+      onConfirm: async (text) => { await decide('on_hold', text); await after(`${subject} is on hold.`); },
+    }),
+    reject: () => decisionDialog({
+      title: `Reject ${subject}?`,
+      intro: 'Rejecting ends the approval. The preparer can revise it and send it again.',
+      label: 'Why is it rejected?', required: true, confirmLabel: 'Reject', tone: 'danger',
+      onConfirm: async (text) => { await decide('rejected', text); await after(`${subject} rejected.`); },
+    }),
+    edits: () => decisionDialog({
+      title: 'Request edits from the preparer',
+      intro: 'The note goes back to its preparer. When they resubmit, every stage reviews it again.',
+      label: 'What needs to change?', required: true, placeholder: 'For example: correct the GST rate and update the payment schedule.',
+      confirmLabel: 'Return to preparer', tone: 'danger',
+      onConfirm: async (text) => { await requestEdits(text); await after('Returned to the preparer for edits.'); },
+    }),
+    correct: () => correct?.(),
+    details: () => el('decision-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+  };
+  view().querySelectorAll('[data-act]').forEach((button) => {
+    button.addEventListener('click', () => actions[button.dataset.act]?.());
+  });
+}
+
+/**
+ * A compact stepper: done, current, to come. items: { label, who, state,
+ * when, note } where state is done, current, todo, hold, rejected or edits.
+ */
+const STEP_WORD = { done: 'Approved', current: 'Waiting', todo: 'To come', hold: 'On hold', rejected: 'Rejected', edits: 'Awaiting edits', paid: 'Paid' };
+function stepper(items) {
+  const mark = {
+    done: '<path d="m4.5 8.2 2.3 2.3 4.7-4.9"/>',
+    paid: '<path d="m4.5 8.2 2.3 2.3 4.7-4.9"/>',
+    rejected: '<path d="m5 5 6 6M11 5l-6 6"/>',
+    hold: '<path d="M6.5 5v6M9.5 5v6"/>',
+  };
+  return `<ol class="stepper">${items.map((item) => `
+    <li class="step ${item.state}">
+      <span class="step-dot" aria-hidden="true">${mark[item.state] ? `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${mark[item.state]}</svg>` : ''}</span>
+      <div class="step-body">
+        <div class="step-head"><b>${esc(item.label)}</b><span class="step-state">${esc(item.word || STEP_WORD[item.state] || '')}</span></div>
+        ${item.who ? `<div class="step-who">${item.who}</div>` : ''}
+        ${item.when ? `<div class="step-when">${esc(item.when)}</div>` : ''}
+        ${item.note ? `<p class="step-note">${esc(item.note)}</p>` : ''}
+      </div>
+    </li>`).join('')}</ol>`;
+}
+
+/** A step's state from its decision, and whether it is the one open now. */
+const stepState = (decision, current, editsPending = false) => (decision === 'approved' ? 'done'
+  : decision === 'rejected' ? 'rejected'
+    : decision === 'on_hold' ? 'hold'
+      : editsPending ? 'edits'
+        : current ? 'current' : 'todo');
 
 // --- Details ---------------------------------------------------------------
 
@@ -2664,91 +2772,77 @@ function workflowTab(note) {
   return `
   <div class="grid-2">
     <div class="card">
-      <header><h3>Progress</h3></header>
+      <header><h3>Approval progress</h3></header>
       <div class="card-body">${workflowProgress(note)}</div>
     </div>
-
-    <div class="card">
-      <header><h3>Actions</h3></header>
-      <div class="card-body">${workflowActions(note)}</div>
-    </div>
+    <div id="decision-panel">${noteDecisionCard(note)}</div>
   </div>`;
 }
 
 function workflowProgress(note) {
-  return `
-        <ul class="timeline">
-          <li><span class="dot approved"></span><div class="what">
-            <b>Prepared</b> by ${esc(note.prepared_by_name || '—')}
-            <div class="when">${fmtDateTime(note.created_at)}</div></div></li>
-          ${note.steps.map((step) => `<li>
-            <span class="dot ${step.decision}"></span>
-            <div class="what">
-              <b>${esc(STAGE_LABEL[step.step_type] || step.step_type)}</b>
-              — ${esc(step.step_type === 'accounts' && note.accounts?.workflow_reviewer_name
-                ? note.accounts.workflow_reviewer_name : step.assignee_name || 'anyone holding the role')}
-              ${step.override_by_name ? `<span class="badge hold" title="Approved by an administrator in place of the assignee">admin override · ${esc(step.override_by_name)}</span>` : ''}
-              ${note.edit_request_pending && step.decision === 'pending'
-                ? '<span class="badge hold">awaiting edits</span>'
-                : step.decision !== 'pending'
-                  ? `<span class="badge ${step.decision === 'approved' ? 'approved' : step.decision === 'rejected' ? 'rejected' : 'hold'}">${step.decision}</span>`
-                  : '<span class="badge pending">waiting</span>'}
-              ${step.comments ? `<div class="muted">${esc(step.comments)}</div>` : ''}
-              <div class="when">${step.decided_at ? fmtDateTime(step.decided_at) : ''}</div>
-            </div></li>`).join('')}
-        </ul>`;
+  const active = new Set(openApprovalStages(note));
+  return stepper([
+    { label: 'Prepared', who: esc(note.prepared_by_name || '—'), state: 'done', word: 'Done', when: fmtDateTime(note.created_at) },
+    ...note.steps.map((step) => ({
+      label: STAGE_LABEL[step.step_type] || humanize(step.step_type),
+      who: `${esc(step.step_type === 'accounts' && note.accounts?.workflow_reviewer_name
+        ? note.accounts.workflow_reviewer_name : step.assignee_name || 'Anyone holding the role')}${step.override_by_name
+        ? ` <span class="badge hold" title="Approved by an administrator in place of the assignee">admin override · ${esc(step.override_by_name)}</span>` : ''}`,
+      state: stepState(step.decision, active.has(step.step_type), note.edit_request_pending && step.decision === 'pending'),
+      when: step.decided_at ? fmtDateTime(step.decided_at) : '',
+      note: step.comments || '',
+    })),
+  ]);
 }
 
-/** The decision panel, shared by the Workflow tab and the Document tab. */
-function workflowActions(note) {
-  const { currentStage, myTurn, canSubmit, canRequestEdits } = workflowContext(note);
+/** The decision card for a note, shared by the Document and Workflow tabs. */
+function noteDecisionCard(note) {
+  const { currentStage, myTurn, canRequestEdits } = workflowContext(note);
+  const myStep = note.steps.find((step) => step.step_type === currentStage && step.decision === 'pending');
+  return decisionPanel({
+    myTurn,
+    stageLabel: STAGE_LABEL[currentStage] || '',
+    days: daysSince(myStep?.created_at || note.submitted_at),
+    facts: [
+      ['Value', note.totals ? `₹${money(note.totals.grandTotal, 0)}` : ''],
+      ['Vendor', esc(note.selected_quotation?.vendor_name || '')],
+      ['Project', esc(note.project_name || '')],
+    ],
+    notices: myTurn && currentStage === 'accounts'
+      ? `<div class="notice info">Complete the Accounts checks before approving. <a href="#notes/${note.id}/accounts">Open Accounts →</a></div>` : '',
+    canRequestEdits,
+    correction: myTurn && editable(note),
+    body: workflowOtherActions(note, myTurn),
+  });
+}
+
+/** Everything on the card besides a reviewer's decision: submitting, status, admin. */
+function workflowOtherActions(note, myTurn) {
+  const { currentStage, canSubmit } = workflowContext(note);
   return `
-        ${myTurn ? '<div class="notice info">You can edit the note directly while your review step is open. Saved changes are attributed to you in the Change history appendix, and the approval workflow continues forward from your stage.</div>' : ''}
-        ${note.edit_request_pending ? `<div class="notice warn"><strong>Edits were requested by ${esc(note.edit_request.requested_by_name)} (${esc(note.edit_request.requested_by_role)}) on ${fmtDateTime(note.edit_request.requested_at)}</strong>
+        ${note.edit_request_pending ? `<div class="notice warn"><strong>Edits requested by ${esc(note.edit_request.requested_by_name)} (${esc(note.edit_request.requested_by_role)}), ${fmtDateTime(note.edit_request.requested_at)}</strong>
           <p>${esc(note.edit_request.request_text)}</p>
-          <p class="muted">Update the requested information. On resubmission, all assigned reviewers will approve again, starting with Checker and Accounts together.</p></div>` : ''}
+          <p class="muted">Update the note, then resubmit it. Every stage reviews it again, starting with Checker and Accounts.</p></div>` : ''}
 
         ${canSubmit ? `
           ${note.readiness.canSubmit
-            ? `<p>${note.edit_request_pending ? 'The updated note is ready to return to the full approval workflow.' : 'Everything required is in place.'}</p><button class="btn primary wide" id="submit-note">${note.edit_request_pending ? 'Resubmit for all approvals' : 'Submit for approval'}</button>`
+            ? `<p>${note.edit_request_pending ? 'The updated note is ready to go back for approval.' : 'Everything required is in place.'}</p><button class="btn primary wide" id="submit-note">${note.edit_request_pending ? 'Resubmit for all approvals' : 'Submit for approval'}</button>`
             : `<div class="notice warn"><strong>Not ready yet</strong>
                <ul>${note.readiness.blocking.map((b) => `<li>${esc(b)}</li>`).join('')}</ul></div>`}
         ` : ''}
 
-        ${canRequestEdits ? `
-          <div class="panel mt-3 card-body">
-            <label class="hstack fw-semi">
-              <input type="checkbox" id="edit-required-toggle"> Edits are required from the preparer
-            </label>
-            <div id="edit-request-fields" hidden class="mt-2">
-              <div class="field"><span>Describe the required changes</span>
-                <textarea id="edit-request-text" rows="3" placeholder="For example: correct the GST rate and update the payment schedule."></textarea></div>
-              <button class="btn danger" id="send-edit-request">Return note to preparer</button>
-            </div>
-          </div>` : ''}
-
-        ${myTurn ? `
-          <h4>This note is waiting on you at the ${esc(STAGE_LABEL[currentStage].toLowerCase())} stage</h4>
-          ${currentStage === 'accounts' ? `<div class="notice info">The accounts checks must be complete before this can be approved. <a href="#notes/${note.id}/accounts">Open the Accounts tab →</a></div>` : ''}
-          <div class="field"><span>Comments</span><textarea id="decision-comments" rows="3"></textarea></div>
-          <div class="flex">
-            <button class="btn good" data-decision="approved">Approve</button>
-            <button class="btn" data-decision="on_hold">Put on hold</button>
-            <button class="btn danger" data-decision="rejected">Reject</button>
-          </div>
-        ` : ''}
-
-        ${!canSubmit && !myTurn ? `<p class="muted">
-          ${note.status === 'approved' ? `This note has been approved in full and is now in payment. <a href="#paynotes/${note.id}">Open its Pay Notes →</a>`
-            : note.status === 'pending_closure' ? `All payments are done and the note is in closure sign-off. <a href="#paynotes/${note.id}">Open its Pay Notes →</a>`
+        ${!canSubmit && !myTurn ? `<p class="decision-status">
+          ${note.status === 'approved' ? `Approved in full and now in payment. <a href="#paynotes/${note.id}">Open its Pay Notes →</a>`
+            : note.status === 'pending_closure' ? `All payments are done; the note is in closure sign-off. <a href="#paynotes/${note.id}">Open its Pay Notes →</a>`
             : note.status === 'closed' ? `This note is closed. <a href="#paynotes/${note.id}">See its Pay Notes →</a>`
             : note.status === 'draft' ? 'This note is still being prepared.'
-            : `This note is at the ${esc(note.status === 'pending_check' ? 'Checker and Accounts' : STAGE_LABEL[currentStage] || note.status)} stage. There is nothing for you to do on it.`}</p>` : ''}
+            : note.status === 'rejected' ? 'This note was rejected.'
+            : note.status === 'on_hold' ? 'This note is on hold.'
+            : `With ${esc(note.status === 'pending_check' ? 'Checker and Accounts' : STAGE_LABEL[currentStage] || humanize(note.status))}. Nothing is needed from you.`}</p>` : ''}
 
         ${state.user.role === 'admin' && ['pending_check', 'pending_verify', 'pending_approval', 'on_hold'].includes(note.status) && !note.edit_request_pending ? `
           <div class="divider-top">
-            <button class="btn wide" id="admin-approve-all">Approve on behalf of everyone remaining (admin)</button>
-            <p class="mt-2 muted">Marks every open step approved and completes the note. Each of those signatures shows your name as an admin override.</p>
+            <button class="btn small wide" id="admin-approve-all">Approve for everyone remaining (admin)</button>
           </div>` : ''}
 
         ${['on_hold', 'rejected'].includes(note.status) && !note.edit_request_pending && (state.user.role === 'admin' || note.prepared_by === state.user.id)
@@ -2835,40 +2929,12 @@ function wireWorkflowActions(note) {
     });
   });
 
-  el('edit-required-toggle')?.addEventListener('change', (event) => {
-    el('edit-request-fields').hidden = !event.target.checked;
-    if (event.target.checked) el('edit-request-text').focus();
-  });
-
-  el('send-edit-request')?.addEventListener('click', async () => {
-    const requestText = el('edit-request-text').value.trim();
-    if (!requestText) {
-      toast('Describe what needs to change so the preparer can update it.', 'bad');
-      el('edit-request-text').focus();
-      return;
-    }
-    try {
-      await api.post(`/notes/${note.id}/request-edits`, { request_text: requestText, stage_type: currentStage });
-      toast('Edits required. The note was returned to its preparer.', 'good');
-      await reload();
-    } catch (error) { showError(error); }
-  });
-
-  view().querySelectorAll('[data-decision]').forEach((button) => {
-    button.addEventListener('click', async () => {
-      const decision = button.dataset.decision;
-      const comments = el('decision-comments').value.trim();
-      if (decision !== 'approved' && !comments) {
-        toast('Write a comment explaining the decision.', 'bad');
-        el('decision-comments').focus();
-        return;
-      }
-      try {
-        await api.post(`/notes/${note.id}/decision`, { decision, comments });
-        toast(`Recorded as ${decision}.`, 'good');
-        await reload();
-      } catch (error) { showError(error); }
-    });
+  wireDecision({
+    subject: note.note_no || `Note #${note.id}`,
+    stageLabel: STAGE_LABEL[currentStage] || '',
+    decide: (decision, comments) => api.post(`/notes/${note.id}/decision`, { decision, comments }),
+    requestEdits: (text) => api.post(`/notes/${note.id}/request-edits`, { request_text: text, stage_type: currentStage }),
+    correct: () => { state.editModeNoteId = note.id; go(`#notes/${note.id}/details`); },
   });
 
   el('resume-note')?.addEventListener('click', async () => {
@@ -3160,7 +3226,7 @@ async function renderMasters() {
 const payNotes = mountPayNotes({
   api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
   openModal, closeModal, downloadFile, STAGE_LABEL, STAGE_ROLE, signsAsSelf, debounce, truncate,
-  refreshInboxCount, pdfPane, wirePdfPane, confirmDialog, statusChip, emptyState, pageHeader, readField, humanize,
+  refreshInboxCount, pdfViewer, mountPdfViewer, decisionPanel, decisionBar, wireDecision, stepper, stepState, daysSince, confirmDialog, statusChip, emptyState, pageHeader, readField, humanize,
 });
 
 const dashboard = mountDashboard({ api, esc, money, go, state, view, loading, showError, statusChip, emptyState, pageHeader, setInboxCount });

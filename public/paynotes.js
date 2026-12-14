@@ -10,7 +10,7 @@ export function mountPayNotes(ctx) {
   const {
     api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
     openModal, closeModal, downloadFile, STAGE_LABEL, STAGE_ROLE, signsAsSelf, debounce, truncate,
-    pdfPane, wirePdfPane, confirmDialog, statusChip, emptyState, pageHeader, readField, humanize,
+    pdfViewer, mountPdfViewer, decisionPanel, decisionBar, wireDecision, stepper, stepState, daysSince, confirmDialog, statusChip, emptyState, pageHeader, readField, humanize,
   } = ctx;
 
   const PN_STATUS = {
@@ -414,16 +414,19 @@ export function mountPayNotes(ctx) {
     shownView.set(pn.id, pnView);
 
     view().innerHTML = `
-      <div class="toolbar">
-        <button class="btn ghost" id="back-note">← ${esc(pn.note.note_no || 'Note')}</button>
-        <h1 class="m-0">${esc(shortNo(pn.pay_note_no))}</h1>
-        ${pnBadge(pn.status, pn.edit_request_pending)}
-        <span class="badge ${pn.kind === 'unscheduled' ? 'bad' : 'draft'}">${esc(KIND_LABEL[pn.kind])}${pn.is_advance ? ' · advance' : ''}</span>
-        ${pn.exceeds_approved ? '<span class="badge bad">Over approval</span>' : ''}
-        <div class="spacer"></div>
-        <button class="btn" id="download-pn">Download PDF</button>
-      </div>
-      <p><b>${esc(pn.note.vendor_name || '—')}</b> · ${esc(pn.note.subject || '')} · ${esc(pn.milestone_snapshot?.milestone || '')}</p>
+      ${pageHeader({
+        back: { href: `#paynotes/${pn.note_id}`, label: `Pay Notes on ${pn.note.note_no || 'the note'}` },
+        title: shortNo(pn.pay_note_no) || 'Pay Note',
+        status: pnBadge(pn.status, pn.edit_request_pending),
+        subtitle: pn.note.subject || '',
+        meta: [
+          pn.note.vendor_name ? `<b>${esc(pn.note.vendor_name)}</b>` : '',
+          pn.milestone_snapshot?.milestone ? esc(pn.milestone_snapshot.milestone) : '',
+          statusChip(`${KIND_LABEL[pn.kind] || humanize(pn.kind)}${pn.is_advance ? ' · advance' : ''}`, pn.kind === 'unscheduled' ? 'rejected' : 'draft'),
+          pn.exceeds_approved ? statusChip('Over approval', 'rejected') : '',
+        ],
+        actions: '<button class="btn" id="download-pn">Download PDF</button>',
+      })}
 
       ${readinessBlock(pn, preparerEdits, pnView === 'document')}
 
@@ -434,14 +437,13 @@ export function mountPayNotes(ctx) {
 
       ${pnView === 'document' ? documentView(pn, preparerEdits, myTurn, accountsEdits, canPay) : detailView(pn, preparerEdits, accountsEdits, myTurn, canPay)}`;
 
-    el('back-note').addEventListener('click', () => go(`#paynotes/${pn.note_id}`));
     el('download-pn').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/paynotes/${pn.id}/document`, `Pay-Note-${pn.id}.pdf`));
     view().querySelectorAll('[data-pn-view]').forEach((button) => {
       button.addEventListener('click', () => go(`#paynote/${pn.id}/${button.dataset.pnView}`));
     });
 
     if (pnView === 'document') {
-      wirePdfPane();
+      mountPdfViewer(view().querySelector('.pdfv'));
       wireWorkflow(pn);
       return;
     }
@@ -459,17 +461,17 @@ export function mountPayNotes(ctx) {
    * ledger beside it. Work that has to be done on the form is linked from here.
    */
   function documentView(pn, preparerEdits, myTurn, accountsEdits, canPay) {
-    const toDetail = (text) => `<div class="notice info">${text} <a href="#paynote/${pn.id}/detail">Open Working detail →</a></div>`;
+    view().classList.add('doc-wide');
     return `
       <div class="doc-review">
-        ${pdfPane(`/api/paynotes/${pn.id}/document?inline=1`, 'Pay Note')}
-        <aside class="doc-review-side">
-          ${accountsEdits && state.user.role === 'accounts' ? toDetail('Verify the lines, TDS and the invoice on the form before approving.') : ''}
-          ${canPay ? toDetail('This Pay Note is approved. Record the payment on the form.') : ''}
-          ${workflowCard(pn, preparerEdits, myTurn)}
+        ${pdfViewer({ src: `/api/paynotes/${pn.id}/document?inline=1`, title: 'Pay Note', downloadName: `Pay-Note-${pn.id}.pdf` })}
+        <aside class="doc-review-side" id="decision-panel">
+          ${pnDecisionCard(pn, preparerEdits, myTurn, accountsEdits, canPay, true)}
+          ${pnProgressCard(pn)}
           ${ledgerCard(pn)}
         </aside>
-      </div>`;
+      </div>
+      ${myTurn ? decisionBar() : ''}`;
   }
 
   /** Everything the Pay Note is built from: the page as the preparer and Accounts work on it. */
@@ -945,36 +947,67 @@ export function mountPayNotes(ctx) {
     });
   }
 
+  /** The decision card on the Working detail, with the progress beside the ledger. */
   function workflowCard(pn, preparerEdits, myTurn) {
-    const neverSubmitted = pn.status === 'draft' && !pn.steps.length;
-    return `<div class="card"><header><h2>Approvals</h2></header><div class="card-body">
-      <ul class="timeline">
-        <li><span class="dot approved"></span><div class="what"><b>Prepared</b> by ${esc(pn.prepared_by_name || '—')}
-          <div class="when">${fmtDateTime(pn.created_at)}</div></div></li>
-        ${pn.steps.map((step) => `<li><span class="dot ${step.decision}"></span><div class="what">
-          <b>${esc(STAGE_LABEL[step.step_type] || step.step_type)}</b> — ${esc(step.step_type === 'accounts' && pn.accounts_signer_name ? pn.accounts_signer_name : step.assignee_name || 'anyone holding the role')}
-          <span class="badge ${step.decision === 'approved' ? 'approved' : step.decision === 'rejected' ? 'rejected' : step.decision === 'on_hold' ? 'hold' : 'pending'}">${step.decision === 'pending' ? 'waiting' : step.decision}</span>
-          ${step.comments ? `<div class="muted">${esc(step.comments)}</div>` : ''}
-          <div class="when">${step.decided_at ? fmtDateTime(step.decided_at) : ''}</div></div></li>`).join('')}
-        ${['pending_payment', 'paid'].includes(pn.status) ? `<li><span class="dot ${pn.status === 'paid' ? 'approved' : 'pending'}"></span><div class="what"><b>Payment</b> — Accounts
-          <span class="badge ${pn.status === 'paid' ? 'approved' : 'pending'}">${pn.status === 'paid' ? 'paid' : 'to be paid'}</span></div></li>` : ''}
-      </ul>
+    return `<div id="decision-panel">${pnDecisionCard(pn, preparerEdits, myTurn, false, false, false)}${pnProgressCard(pn)}</div>`;
+  }
 
-      ${preparerEdits ? `${pn.readiness.canSubmit
+  /** The step open for the signed-in person, if any. */
+  const myOpenStep = (pn) => pn.steps.find((step) => step.decision === 'pending'
+    && (isAdmin() || (STAGE_ROLE[step.step_type] === state.user.role && (step.assignee_id == null || isMe(step.assignee_id)))));
+
+  function pnDecisionCard(pn, preparerEdits, myTurn, accountsEdits, canPay, onDocument) {
+    const step = myTurn ? myOpenStep(pn) : null;
+    const toDetail = (text) => `<div class="notice info">${text} <a href="#paynote/${pn.id}/detail">Open Working detail →</a></div>`;
+    const [label] = PN_STATUS[pn.status] || [humanize(pn.status)];
+    const status = myTurn || preparerEdits ? ''
+      : `<p class="decision-status">${esc(label)}.${['pending_check', 'pending_verify', 'pending_approval'].includes(pn.status) ? ' Nothing is needed from you.' : ''}</p>`;
+    return decisionPanel({
+      myTurn,
+      stageLabel: STAGE_LABEL[step?.step_type] || '',
+      days: daysSince(step?.created_at || pn.submitted_at),
+      facts: [
+        ['To pay', `₹${money(pn.amount_payable)}`],
+        ['Vendor', esc(pn.note.vendor_name || '')],
+        ['Type', esc(`${KIND_LABEL[pn.kind] || humanize(pn.kind)}${pn.is_advance ? ' · advance' : ''}`)],
+        ['Approval note', `<a href="#notes/${pn.note_id}">${esc(pn.note.note_no || 'Open')}</a>`],
+      ],
+      notices: onDocument
+        ? `${accountsEdits && state.user.role === 'accounts' ? toDetail('Verify the lines, TDS and the invoice before approving.') : ''}${canPay ? toDetail('Approved. Record the payment on the form.') : ''}`
+        : '',
+      canRequestEdits: myTurn,
+      body: `${status}${preparerActions(pn, preparerEdits)}`,
+    });
+  }
+
+  function preparerActions(pn, preparerEdits) {
+    if (!preparerEdits) return '';
+    const neverSubmitted = pn.status === 'draft' && !pn.steps.length;
+    return `${pn.readiness.canSubmit
         ? `<button class="btn primary wide" id="pn-submit">${pn.edit_request_pending ? 'Resubmit for all approvals' : 'Submit for approval'}</button>`
         : '<p class="muted">Complete the items listed at the top to submit.</p>'}
-        ${['on_hold', 'rejected'].includes(pn.status) && !pn.edit_request_pending ? '<button class="mt-2 btn wide" id="pn-resume">Put it back into the flow</button>' : ''}
-        <div class="mt-3">${neverSubmitted ? '<button class="btn small danger" id="pn-delete">Delete draft</button>' : '<button class="btn small danger" id="pn-cancel">Cancel this Pay Note</button>'}</div>` : ''}
+      ${['on_hold', 'rejected'].includes(pn.status) && !pn.edit_request_pending ? '<button class="mt-2 btn wide" id="pn-resume">Put it back into the flow</button>' : ''}
+      <div class="mt-3">${neverSubmitted ? '<button class="btn small danger" id="pn-delete">Delete draft</button>' : '<button class="btn small danger" id="pn-cancel">Cancel this Pay Note</button>'}</div>`;
+  }
 
-      ${myTurn ? `<h4>Waiting on you</h4>
-        <div class="field"><span>Comments</span><textarea id="pn-comments" rows="2"></textarea></div>
-        <div class="flex flex-wrap">
-          <button class="btn good" data-pn-decision="approved">Approve</button>
-          <button class="btn" data-pn-decision="on_hold">Put on hold</button>
-          <button class="btn danger" data-pn-decision="rejected">Reject</button>
-          <button class="btn" id="pn-request-edits">Request edits from preparer</button>
-        </div>` : ''}
-    </div></div>`;
+  function pnProgressCard(pn) {
+    const pending = pn.steps.filter((step) => step.decision === 'pending');
+    const firstOrder = pending.length ? Math.min(...pending.map((step) => Number(step.step_order) || 0)) : null;
+    const items = [
+      { label: 'Prepared', who: esc(pn.prepared_by_name || '—'), state: 'done', word: 'Done', when: fmtDateTime(pn.created_at) },
+      ...pn.steps.map((step) => ({
+        label: STAGE_LABEL[step.step_type] || humanize(step.step_type),
+        who: esc(step.step_type === 'accounts' && pn.accounts_signer_name ? pn.accounts_signer_name : step.assignee_name || 'Anyone holding the role'),
+        state: stepState(step.decision, ['pending_check', 'pending_verify', 'pending_approval'].includes(pn.status)
+          && step.decision === 'pending' && Number(step.step_order) === firstOrder, pn.edit_request_pending && step.decision === 'pending'),
+        when: step.decided_at ? fmtDateTime(step.decided_at) : '',
+        note: step.comments || '',
+      })),
+    ];
+    if (['pending_payment', 'paid'].includes(pn.status)) {
+      items.push({ label: 'Payment', who: 'Accounts', state: pn.status === 'paid' ? 'paid' : 'current', word: pn.status === 'paid' ? 'Paid' : 'To be paid' });
+    }
+    return `<div class="card"><header><h3>Approval progress</h3></header><div class="card-body">${stepper(items)}</div></div>`;
   }
 
   function wireWorkflow(pn) {
@@ -1018,27 +1051,12 @@ export function mountPayNotes(ctx) {
         } catch (error) { showError(error); }
       });
     });
-    view().querySelectorAll('[data-pn-decision]').forEach((button) => button.addEventListener('click', async () => {
-      try {
-        await api.post(`/paynotes/${pn.id}/decision`, { decision: button.dataset.pnDecision, comments: el('pn-comments').value });
-        toast('Recorded.', 'good');
-        await refresh(pn.id);
-        ctx.refreshInboxCount();
-      } catch (error) { showError(error); }
-    }));
-    el('pn-request-edits')?.addEventListener('click', () => {
-      openModal('Request edits', `<form id="pn-edits-form">
-        <div class="field"><span>What does the preparer need to change?</span><textarea name="text" rows="3" required></textarea></div>
-        <button class="btn danger wide" type="submit">Return to preparer</button></form>`);
-      el('pn-edits-form').addEventListener('submit', async (event) => {
-        event.preventDefault();
-        try {
-          await api.post(`/paynotes/${pn.id}/request-edits`, { request_text: event.target.text.value });
-          closeModal();
-          await refresh(pn.id);
-          ctx.refreshInboxCount();
-        } catch (error) { showError(error); }
-      });
+    const step = myOpenStep(pn);
+    wireDecision({
+      subject: shortNo(pn.pay_note_no) || 'this Pay Note',
+      stageLabel: STAGE_LABEL[step?.step_type] || '',
+      decide: (decision, comments) => api.post(`/paynotes/${pn.id}/decision`, { decision, comments }),
+      requestEdits: (text) => api.post(`/paynotes/${pn.id}/request-edits`, { request_text: text }),
     });
   }
 
