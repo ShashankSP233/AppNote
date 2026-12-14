@@ -60,21 +60,21 @@ const qty = (value) => {
   return Number.isInteger(n) ? inr0.format(n) : n.toString();
 };
 
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
-  'August', 'September', 'October', 'November', 'December'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+/** On screen dates are short ("16 Nov 2026"); the printed note keeps its long form. */
 const fmtDate = (value) => {
   if (!value) return '—';
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
-  return `${String(d.getDate()).padStart(2, '0')}-${MONTHS[d.getMonth()]}-${d.getFullYear()}`;
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
 };
 
 const fmtDateTime = (value) => {
   if (!value) return '—';
   const d = new Date(value);
   if (Number.isNaN(d.getTime())) return value;
-  return `${fmtDate(value)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${fmtDate(value)}, ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
 const esc = (value) => String(value ?? '')
@@ -119,20 +119,42 @@ function offerLevel(note) {
     ?? (note?.quotations || []).filter((q) => !q.is_excluded && !q.is_superseded).length;
 
   if (count >= 3) return { key: 'competitive', count, label: `${count} offers compared` };
-  if (count === 2) return { key: 'limited', count, label: 'Only two offers — three is the norm' };
+  if (count === 2) return { key: 'limited', count, label: 'Two offers — three is the norm' };
   return { key: 'single', count, label: count === 1 ? 'Single offer — needs a written justification' : 'No offers yet' };
 }
+
+/** The offer count as one chip: plain when there was real competition, amber when not. */
+const offerChip = (note) => {
+  const offers = offerLevel(note);
+  return statusChip(offers.label, offers.key === 'competitive' ? 'draft' : 'pending');
+};
+
+/** "in_progress" → "In progress", for any status the screens have no label for. */
+const humanize = (value) => {
+  const s = String(value ?? '').replace(/_/g, ' ').trim();
+  return s ? s[0].toUpperCase() + s.slice(1) : '—';
+};
+
+/**
+ * Every status on screen is one of these chips: words first, a coloured dot to
+ * help the eye. Tones: draft, pending, approved, good, rejected, hold.
+ */
+const statusChip = (label, tone = 'draft') =>
+  `<span class="badge status ${esc(tone)}">${esc(label)}</span>`;
 
 /** The list's status: a note in payment says once it is fully paid. */
 const listStatusBadge = (note) => {
   if (note.status === 'approved' && note.payment_status?.key === 'fully_paid') {
-    return `<span class="badge ${note.payment_status.ready ? 'approved' : 'hold'}">${esc(note.payment_status.ready ? 'Fully paid — to be closed' : 'Fully paid — original invoice awaited')}</span>`;
+    return note.payment_status.ready
+      ? statusChip('Fully paid — to be closed', 'approved')
+      : statusChip('Fully paid — original invoice awaited', 'hold');
   }
   return statusBadge(note.status, note.edit_request_pending);
 };
 
-const statusBadge = (status, editRequestPending = false) =>
-  `<span class="badge ${STATUS_CLASS[status] || 'draft'}">${esc(editRequestPending ? 'Edits required' : (STATUS_LABEL[status] || status))}</span>`;
+const statusBadge = (status, editRequestPending = false) => (editRequestPending
+  ? statusChip('Edits required', 'hold')
+  : statusChip(STATUS_LABEL[status] || humanize(status), STATUS_CLASS[status] || 'draft'));
 
 const SOURCE_LABEL = {
   manual: 'Typed in', pdf_text: 'Read from PDF', ocr: 'Read by OCR', ai: 'Read by AI',
@@ -163,7 +185,10 @@ function toast(message, kind = '') {
   node.className = `toast ${kind}`;
   node.textContent = message;
   el('toasts').append(node);
-  setTimeout(() => node.remove(), kind === 'bad' || kind === 'warn' ? 7000 : 3800);
+  setTimeout(() => {
+    node.classList.add('leaving');
+    setTimeout(() => node.remove(), 220);
+  }, kind === 'bad' || kind === 'warn' ? 7000 : 3800);
 }
 
 function showError(error) {
@@ -238,8 +263,96 @@ el('modal').addEventListener('click', (event) => {
 el('discard-note-no').addEventListener('click', () => { el('discard-note-prompt').hidden = true; });
 el('discard-note-yes').addEventListener('click', closeModal);
 
+/** A grey outline of the page while it loads; the words are for screen readers. */
 function loading(message = 'Loading…') {
-  view().innerHTML = `<div class="loading"><span class="spinner"></span> ${esc(message)}</div>`;
+  view().innerHTML = skeleton(message);
+}
+
+function skeleton(message = 'Loading…', rows = 6) {
+  return `<div class="skeleton-page" aria-busy="true">
+    <span class="sr-only" role="status">${esc(message)}</span>
+    <span class="sk title"></span><span class="sk sub"></span>
+    <div class="card">${Array.from({ length: rows }, () => '<div class="sk-row"><span class="sk"></span><span class="sk"></span><span class="sk"></span></div>').join('')}</div>
+  </div>`;
+}
+
+const ICONS = {
+  inbox: '<path d="M3 13h4l1.5 2h7L17 13h4M5.5 5h13L21 13v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5z"/>',
+  doc: '<path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5"/>',
+  search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',
+  check: '<path d="m5 12 4.5 4.5L19 7"/>',
+};
+const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+
+/** Nothing to show: say so plainly, with the one useful next step if there is one. */
+function emptyState(title, text = '', action = '', iconName = 'inbox') {
+  return `<div class="empty"><div class="empty-icon">${icon(iconName)}</div>
+    <h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}${action}</div>`;
+}
+
+/**
+ * The top of every page. Everything but title and subtitle is already HTML,
+ * so callers escape what they put in.
+ */
+function pageHeader({ back, title, status = '', subtitle = '', meta = [], actions = '' }) {
+  return `<div class="page-head">
+    <div class="page-head-main">
+      ${back ? `<a class="back-link" href="${esc(back.href)}">← ${esc(back.label)}</a>` : ''}
+      <div class="page-title"><h1>${esc(title)}</h1>${status}</div>
+      ${subtitle ? `<p class="page-sub">${esc(subtitle)}</p>` : ''}
+      ${meta.filter(Boolean).length ? `<div class="page-meta">${meta.filter(Boolean).map((m) => `<span>${m}</span>`).join('')}</div>` : ''}
+    </div>
+    ${actions ? `<div class="page-actions">${actions}</div>` : ''}
+  </div>`;
+}
+
+/** A label and its value, for screens that only show what was entered. */
+const readField = (label, value, { html = false } = {}) =>
+  `<div class="read-field"><dt>${esc(label)}</dt><dd>${html ? value : esc(value ?? '—') || '—'}</dd></div>`;
+
+/**
+ * The app's own "are you sure?", in place of the browser's. Resolves true or
+ * false; Esc and the backdrop count as no.
+ */
+function confirmDialog({ title, body = '', confirmLabel = 'Confirm', cancelLabel = 'Cancel', danger = false }) {
+  const layer = el('confirm');
+  const yes = el('confirm-yes');
+  const no = el('confirm-no');
+  el('confirm-title').textContent = title;
+  el('confirm-body').textContent = body;
+  el('confirm-body').hidden = !body;
+  yes.textContent = confirmLabel;
+  no.textContent = cancelLabel;
+  yes.className = `btn ${danger ? 'danger' : 'primary'}`;
+  const previous = document.activeElement;
+  layer.hidden = false;
+  no.focus();
+
+  return new Promise((resolve) => {
+    const finish = (answer) => {
+      layer.hidden = true;
+      yes.removeEventListener('click', onYes);
+      no.removeEventListener('click', onNo);
+      layer.removeEventListener('click', onBackdrop);
+      document.removeEventListener('keydown', onKey, true);
+      previous?.focus?.();
+      resolve(answer);
+    };
+    const onYes = () => finish(true);
+    const onNo = () => finish(false);
+    const onBackdrop = (event) => { if (event.target === layer) finish(false); };
+    const onKey = (event) => {
+      if (event.key === 'Escape') { event.stopPropagation(); finish(false); }
+      if (event.key === 'Tab') { // Keep focus on the two buttons.
+        event.preventDefault();
+        (document.activeElement === yes ? no : yes).focus();
+      }
+    };
+    yes.addEventListener('click', onYes);
+    no.addEventListener('click', onNo);
+    layer.addEventListener('click', onBackdrop);
+    document.addEventListener('keydown', onKey, true);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -256,6 +369,10 @@ async function route() {
 
   const hash = location.hash.slice(1) || 'dashboard';
   const [section, id, sub] = hash.split('/');
+  // The inbox is part of Home now; old links and bookmarks land there.
+  if (section === 'inbox') { location.replace('#dashboard'); return; }
+  markSection(section);
+  closeUserMenu();
   // Only a document view widens the page.
   view().classList.remove('doc-wide');
   document.body.classList.remove('doc-expanded');
@@ -269,29 +386,48 @@ async function route() {
       await payNotes.renderList();
     } else if (section === 'paynote' && id) {
       await payNotes.renderPayNote(Number(id), sub);
-    } else if (section === 'inbox') {
-      await renderList({ inbox: true });
     } else if (section === 'masters') {
       await renderMasters();
     } else if (section === 'dashboard') {
       await dashboard.renderDashboard();
     } else {
-      await renderList({});
+      await renderList();
     }
   } catch (error) {
     showError(error);
-    view().innerHTML = `<div class="empty"><h3>That did not load</h3><p>${esc(error.message)}</p>
-      <button class="btn" onclick="location.hash='notes'">Back to the list</button></div>`;
+    view().innerHTML = `<div class="card">${emptyState('That did not load', error.message,
+      '<a class="btn" href="#dashboard">Back to Home</a>', 'doc')}</div>`;
   }
 }
 
 window.addEventListener('hashchange', route);
 
-document.querySelectorAll('[data-nav]').forEach((node) => {
-  node.addEventListener('click', () => {
-    const target = node.dataset.nav;
-    go(target === 'list' ? '#notes' : `#${target}`);
+/** Underline the section the page belongs to. */
+function markSection(section) {
+  const owner = { notes: 'notes', paynotes: 'paynotes', paynote: 'paynotes', masters: 'masters' }[section] || 'dashboard';
+  document.querySelectorAll('.nav-link').forEach((link) => {
+    if (link.dataset.section === owner) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
   });
+}
+
+// The account menu: who is signed in, password and sign out.
+function closeUserMenu() {
+  el('user-menu').hidden = true;
+  el('user-button').setAttribute('aria-expanded', 'false');
+}
+el('user-button').addEventListener('click', (event) => {
+  event.stopPropagation();
+  const open = el('user-menu').hidden;
+  el('user-menu').hidden = !open;
+  el('user-button').setAttribute('aria-expanded', String(open));
+  if (open) el('user-menu').querySelector('.menu-item')?.focus();
+});
+document.addEventListener('click', (event) => {
+  if (!el('user-menu').hidden && !event.target.closest('.user-menu')) closeUserMenu();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !el('user-menu').hidden) { closeUserMenu(); el('user-button').focus(); }
 });
 
 // ---------------------------------------------------------------------------
@@ -302,7 +438,9 @@ el('login-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = new FormData(event.target);
   const errorNode = el('login-error');
+  const submit = el('login-submit');
   errorNode.hidden = true;
+  submit.classList.add('busy');
 
   try {
     const result = await api.post('/auth/login', {
@@ -314,10 +452,12 @@ el('login-form').addEventListener('submit', async (event) => {
   } catch (error) {
     errorNode.textContent = error.message;
     errorNode.hidden = false;
+  } finally {
+    submit.classList.remove('busy');
   }
 });
 
-el('change-password').addEventListener('click', changePasswordDialog);
+el('change-password').addEventListener('click', () => { closeUserMenu(); changePasswordDialog(); });
 
 el('logout').addEventListener('click', async () => {
   await api.post('/auth/logout').catch(() => {});
@@ -327,8 +467,7 @@ el('logout').addEventListener('click', async () => {
 async function start() {
   el('login').hidden = true;
   el('app').hidden = false;
-  el('who-name').textContent = state.user.full_name;
-  el('who-role').textContent = state.user.role;
+  showWho();
 
   await Promise.all([
     api.get('/projects').then((r) => { state.projects = r.projects; }).catch(() => {}),
@@ -339,12 +478,28 @@ async function start() {
 
   refreshInboxCount();
   await route();
+}
 
-  // Anyone still on a password that was given to them is told so at every
-  // sign-in, which is the right amount of pressure: visible, not blocking.
-  if (!state.user.password_changed_at) {
-    toast('You are still using the password you were given. Use "Change password" above to set your own.', 'bad');
-  }
+/**
+ * Name, role and initials in the top bar. Anyone still on a password that was
+ * given to them sees a dot on their initials and a note in the menu: visible
+ * on every page, never in the way.
+ */
+function showWho() {
+  const user = state.user;
+  const name = user.full_name || user.username || '';
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
+  const role = user.designation || humanize(user.role);
+  el('who-name').textContent = name;
+  el('who-role').textContent = role;
+  el('menu-name').textContent = name;
+  el('menu-role').textContent = `${role} · ${user.username || ''}`;
+  el('who-initials').textContent = initials;
+  el('menu-initials').textContent = initials;
+  const givenPassword = !user.password_changed_at;
+  el('who-initials').classList.toggle('flag', givenPassword);
+  el('password-note').hidden = !givenPassword;
+  el('user-button').title = givenPassword ? 'You are still using the password you were given' : '';
 }
 
 async function refreshInboxCount() {
@@ -364,34 +519,29 @@ async function refreshInboxCount() {
 // Note list
 // ---------------------------------------------------------------------------
 
-async function renderList({ inbox = false }) {
-  loading();
+async function renderList() {
+  loading('Loading approval notes…');
 
-  const { notes } = inbox
-    ? await api.get('/notes/inbox')
-    : await api.get('/notes?limit=100');
-
+  const { notes } = await api.get('/notes?limit=100');
   const canCreate = ['preparer', 'checker', 'verifier', 'accounts', 'approver', 'admin'].includes(state.user.role);
 
   view().innerHTML = `
-    <div class="toolbar">
-      <h1>${inbox ? 'Waiting on you' : 'Approval notes'}</h1>
-      <div class="spacer"></div>
-      ${inbox ? '' : '<input type="search" id="search" placeholder="Search subject or number…">'}
-      ${canCreate ? '<button class="btn primary" id="new-note">New note</button>' : ''}
-    </div>
+    ${pageHeader({
+      title: 'Approval notes',
+      subtitle: 'Every note you can see, newest first.',
+      actions: `<input type="search" id="search" placeholder="Search subject or number…" aria-label="Search notes">
+        ${canCreate ? '<button class="btn primary" id="new-note">New note</button>' : ''}`,
+    })}
     <div class="card">
-      <div class="card-body tight" id="list-body">${listTable(notes, inbox)}</div>
-    </div>
-    ${inbox ? await payNotes.inboxSection().catch(() => '') : ''}`;
+      <div class="card-body tight" id="list-body">${listTable(notes, canCreate)}</div>
+    </div>`;
 
   el('new-note')?.addEventListener('click', newNoteDialog);
-  if (inbox) payNotes.wireInbox();
 
   el('search')?.addEventListener('input', debounce(async (event) => {
     const q = event.target.value.trim();
     const result = await api.get(`/notes?limit=100${q ? `&q=${encodeURIComponent(q)}` : ''}`);
-    el('list-body').innerHTML = listTable(result.notes, false);
+    el('list-body').innerHTML = listTable(result.notes, canCreate, q);
     wireRows();
   }, 250));
 
@@ -402,34 +552,35 @@ function wireRows() {
   view().querySelectorAll('tr[data-id]').forEach((tr) => {
     tr.addEventListener('click', () => go(`#notes/${tr.dataset.id}`));
   });
+  view().querySelector('#empty-new-note')?.addEventListener('click', newNoteDialog);
 }
 
-function listTable(notes, inbox) {
+function listTable(notes, canCreate = false, query = '') {
   if (!notes.length) {
-    return `<div class="empty">
-      <h3>${inbox ? 'Nothing is waiting on you' : 'No notes yet'}</h3>
-      <p>${inbox ? 'Notes appear here when they reach your stage.' : 'Create the first approval note to get started.'}</p>
-    </div>`;
+    return query
+      ? emptyState('No notes match', `Nothing has "${query}" in its subject or number.`, '', 'search')
+      : emptyState('No approval notes yet', 'Notes appear here once someone starts one.',
+        canCreate ? '<button class="btn primary" id="empty-new-note">New note</button>' : '', 'doc');
   }
 
   return `<table class="data">
     <thead><tr>
-      <th>Number</th><th>Reqflow requisition</th><th>Date</th><th>Subject</th><th>Project</th>
-      <th>Vendor</th><th class="right">Value</th><th>Quotes</th><th>Status</th>
+      <th>Number</th><th>Date</th><th>Subject</th><th>Project</th>
+      <th>Vendor</th><th class="right">Value (₹)</th><th class="right">Quotes</th><th>Status</th>
     </tr></thead>
     <tbody>${notes.map((note) => `
       <tr data-id="${note.id}" class="clickable">
-        <td class="mono nowrap">${esc(note.note_no || `#${note.id}`)}</td>
-        <td class="mono nowrap">${esc(note.requisition_no || '—')}</td>
+        <td class="nowrap"><span class="mono">${esc(note.note_no || `#${note.id}`)}</span>
+          ${note.requisition_no ? `<div class="muted mono" title="Reqflow requisition">${esc(note.requisition_no)}</div>` : ''}</td>
         <td class="nowrap">${fmtDate(note.note_date)}</td>
-        <td>${esc(truncate(note.subject, 70))}
+        <td class="cell-clip"><span class="ellipsis" title="${esc(note.subject)}">${esc(note.subject || '—')}</span>
           ${Number(note.unreviewed_count) > 0
-            ? `<br><span class="badge bad">${note.unreviewed_count} unconfirmed quotation(s)</span>`
+            ? `<span class="badge bad mt-1">${note.unreviewed_count} unconfirmed quotation${Number(note.unreviewed_count) === 1 ? '' : 's'}</span>`
             : ''}</td>
         <td>${esc(note.project_name || '—')}</td>
         <td>${esc(note.selected_vendor || '—')}</td>
         <td class="num">${money(note.basic_amount, 0)}</td>
-        <td class="center">${note.quotation_count}</td>
+        <td class="num">${note.quotation_count}</td>
         <td>${listStatusBadge(note)}</td>
       </tr>`).join('')}
     </tbody></table>`;
@@ -601,11 +752,6 @@ async function renderNote(id, tab) {
   const unconfirmed = note.quotations.filter((q) => q.extraction_status === 'extracted').length;
   const unverifiedTax = note.items.filter((i) => !i.tax_verified).length;
 
-  // Table headings take their colour from how many vendors actually quoted,
-  // matching the printed document so the screen carries the same warning.
-  const offers = offerLevel(note);
-  view().dataset.offers = offers.key;
-
   const tabs = [
     { key: 'document', label: 'Document' },
     { key: 'details', label: 'Details' },
@@ -618,22 +764,23 @@ async function renderNote(id, tab) {
   ];
 
   view().innerHTML = `
-    <div class="toolbar">
-      <button class="btn ghost small" onclick="location.hash='notes'">← All notes</button>
-      <h1 style="margin:0">${esc(note.note_no || `Note #${note.id}`)}</h1>
-      ${statusBadge(note.status, note.edit_request_pending)}
-      <div class="spacer"></div>
-      ${editable(note) ? `<button class="btn ${editing(note) ? 'primary' : ''}" id="edit-note-toggle">${editing(note) ? 'Done editing' : 'Edit'}</button>` : ''}
-      ${['approved', 'pending_closure', 'closed'].includes(note.status) ? '<button class="btn primary" id="open-pay-notes">Pay Notes</button>' : ''}
-      <button class="btn" id="download-pdf">Download PDF</button>
-      <button class="btn" id="download-package">Download package (.zip)</button>
-    </div>
-
-    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:-8px 0 14px">
-      <p class="muted" style="margin:0;flex:1;min-width:240px">${esc(note.subject || '')}</p>
-      <span class="offer-key" title="Table headings are coloured by how many vendors quoted">
-        <span class="swatch"></span>${esc(offers.label)}</span>
-    </div>
+    ${pageHeader({
+      back: { href: '#notes', label: 'Approval notes' },
+      title: note.note_no || `Note #${note.id}`,
+      status: statusBadge(note.status, note.edit_request_pending),
+      subtitle: note.subject || '',
+      meta: [
+        note.project_name ? esc(note.project_name) : '',
+        note.note_date ? esc(fmtDate(note.note_date)) : '',
+        note.preparer_name ? `Prepared by ${esc(note.preparer_name)}` : '',
+        offerChip(note),
+      ],
+      actions: `
+        ${editable(note) ? `<button class="btn ${editing(note) ? 'primary' : ''}" id="edit-note-toggle">${editing(note) ? 'Done editing' : 'Edit'}</button>` : ''}
+        ${['approved', 'pending_closure', 'closed'].includes(note.status) ? '<button class="btn primary" id="open-pay-notes">Pay Notes</button>' : ''}
+        <button class="btn" id="download-pdf">Download PDF</button>
+        <button class="btn" id="download-package">Download .zip</button>`,
+    })}
 
     ${readinessBanner(note)}
 
@@ -858,7 +1005,7 @@ function detailsTab(note) {
                   ${['Live', 'Active', 'Closed'].map((s) => `<option ${note.status_label === s ? 'selected' : ''}>${s}</option>`).join('')}
                 </select></div>
             </div>
-            <h4 style="margin-top:18px">Terms printed on the front page</h4>
+            <h4 class="mt-4">Terms printed on the front page</h4>
             <div class="field-row">
               <div class="field"><span>Mode of payment</span>
                 <input name="mode_of_payment" value="${esc(note.mode_of_payment || 'NEFT/RTGS')}"></div>
@@ -869,7 +1016,7 @@ function detailsTab(note) {
               <input name="payment_terms" value="${esc(note.payment_terms || '')}" placeholder="50% advance along with PO and balance 50% against proforma invoice"></div>
             <div class="field"><span>Delivery / dispatch</span>
               <input name="delivery_terms" value="${esc(note.delivery_terms || '')}" placeholder="Within 10 days from receipt of payment"></div>
-            <h4 style="margin-top:18px">Liquidated damages (LD)</h4>
+            <h4 class="mt-4">Liquidated damages (LD)</h4>
             <div class="field-row">
               <div class="field"><label for="ld-applicable">Does LD apply?</label>
                 <select id="ld-applicable" name="ld_applicable">
@@ -905,7 +1052,7 @@ function detailsTab(note) {
               <div><span class="muted">Raised by</span><br>${esc(note.requisition_raised_by || '—')}</div>
               <div><span class="muted">Vessel</span><br>${esc(note.requisition_vessel || '—')}</div>
             </div>
-            <p style="margin-top:10px">${esc(note.requisition_purpose || '')}</p>
+            <p class="mt-2">${esc(note.requisition_purpose || '')}</p>
             ${note.requisition_items.length ? `<table class="data"><thead><tr>
               <th>#</th><th>Description</th><th>Specification</th><th class="right">Qty</th><th>Unit</th>
             </tr></thead><tbody>${note.requisition_items.map((item) => `<tr>
@@ -936,12 +1083,12 @@ function detailsTab(note) {
           ${note.selected_quotation ? `
             <b>${esc(note.selected_quotation.vendor_name)}</b><br>
             <span class="mono muted">${esc(note.selected_quotation.vendor_gstin || 'No GSTIN on record')}</span>
-            <p style="margin-top:9px">${esc(note.selection_reason || '')}</p>
+            <p class="mt-2">${esc(note.selection_reason || '')}</p>
             ${note.comparison_summary?.selectedPriceComparable
               ? (note.comparison_summary.selectedIsLowest
                 ? '<span class="badge good">Lowest offer</span>'
-                : `<div class="notice amber" style="margin:0">Not the lowest offer — ₹${money(note.comparison_summary.premium)} above ${esc(note.comparison_summary.lowestName)}.</div>`)
-              : '<div class="notice amber" style="margin:0">Price comparison is incomplete; the selected offer has no comparable quoted total.</div>'}
+                : `<div class="m-0 notice amber">Not the lowest offer — ₹${money(note.comparison_summary.premium)} above ${esc(note.comparison_summary.lowestName)}.</div>`)
+              : '<div class="m-0 notice amber">Price comparison is incomplete; the selected offer has no comparable quoted total.</div>'}
           ` : '<p class="muted">No vendor selected yet. Choose one on the Comparison tab.</p>'}
         </div>
       </div>
@@ -965,11 +1112,11 @@ function annexureCard(note) {
   return `<div class="card">
     <header><h3>Annexures</h3></header>
     <div class="card-body">
-      <ol style="margin:0;padding-left:0;list-style:none">
-        ${plan.map((title, index) => `<li style="padding:3px 0">
+      <ol class="plain-list">
+        ${plan.map((title, index) => `<li class="py-1">
           <b>${letters[index]}</b> &nbsp;${esc(title)}</li>`).join('')}
       </ol>
-      <p class="muted" style="margin-top:9px">The approval note is downloaded as a PDF. Original quotations and other attachments are included in the ZIP package.</p>
+      <p class="mt-2 muted">The approval note is downloaded as a PDF. Original quotations and other attachments are included in the ZIP package.</p>
     </div>
   </div>`;
 }
@@ -1008,7 +1155,7 @@ function quotationsTab(note) {
                accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.doc,.docx,.xls,.xlsx">
       </div>
       <div id="pending-files"></div>
-      <div class="field-row" style="margin-top:12px">
+      <div class="mt-3 field-row">
         <div class="field"><span>Vendor name (optional — leave blank to read it from the PDF)</span>
           <input id="up-vendor" list="vendor-list" placeholder="M/s …">
           <datalist id="vendor-list">
@@ -1017,7 +1164,7 @@ function quotationsTab(note) {
         <div class="field"><span>GSTIN (optional)</span><input id="up-gstin" placeholder="27ABCDE1234F1Z5"></div>
       </div>
       <button class="btn primary" id="upload-btn">Upload and read</button>
-      <span class="muted" id="upload-status" style="margin-left:9px"></span>
+      <span class="ml-2 muted" id="upload-status"></span>
       <p class="muted">Choose a SiteERP suggestion or type any vendor name. Leave blank to use the name read from the quotation. SiteERP is only updated if you later select this vendor and the quotation includes a GSTIN or PAN.</p>
     </div>
   </div>`}
@@ -1043,7 +1190,7 @@ function quotationsTab(note) {
               ${q.id === note.selected_quotation_id ? ' <span class="badge good">Selected</span>' : ''}
               ${q.is_excluded ? ' <span class="badge bad">Excluded</span>' : ''}
               <br><span class="mono muted">${esc(q.vendor_gstin || '—')}</span>
-              ${(q.history || []).length ? `<br><button class="btn small ghost" data-history="${q.id}" style="padding:1px 5px;font-size:11px">${q.history.length} earlier version(s)</button>` : ''}</td>
+              ${(q.history || []).length ? `<br><button class="xs btn small ghost" data-history="${q.id}">${q.history.length} earlier version(s)</button>` : ''}</td>
             <td>${esc(q.quotation_ref || '—')}<br><span class="muted">${fmtDate(q.quotation_date)}</span></td>
             <td class="num">${comparisonRow ? (comparisonRow.cost.basic !== null ? money(comparisonRow.cost.basic) : '—') : (q.quoted_basic !== null ? money(q.quoted_basic) : '—')}</td>
             <td class="num"><b>${comparisonRow ? (comparisonRow.cost.hasComparableValue ? money(comparisonRow.cost.landed) : '—') : '—'}</b>
@@ -1072,7 +1219,7 @@ function confidenceBar(confidence) {
   const level = confidence >= 75 ? 'high' : confidence >= 50 ? 'mid' : 'low';
   return `<div class="confidence-bar" title="Extraction confidence ${confidence}%">
     <i class="${level}" style="width:${Math.max(4, confidence)}%"></i></div>
-    <span class="muted" style="font-size:11px">${confidence}%</span>`;
+    <span class="text-xs muted">${confidence}%</span>`;
 }
 
 /**
@@ -1088,7 +1235,7 @@ function reviewScreen(note, q) {
   return `
   <div class="toolbar">
     <button class="btn ghost small" id="back-to-quotes">← Back to the list</button>
-    <h2 style="margin:0">${esc(q.vendor_name)}</h2>
+    <h2 class="m-0">${esc(q.vendor_name)}</h2>
     ${q.vendor_source_active === false ? '<span class="badge hold">SiteERP vendor inactive</span>'
       : q.vendor_source_id ? '<span class="badge approved">SiteERP linked</span>' : '<span class="badge hold">Not in SiteERP yet</span>'}
     ${q.extraction_status === 'reviewed'
@@ -1098,7 +1245,7 @@ function reviewScreen(note, q) {
     ${locked ? '' : `<button class="btn" id="reextract">Read it again</button>
       <button class="btn" id="read-deeper">Read deeper with AI</button>`}
   </div>
-  ${locked ? '' : `<div class="toolbar" style="margin-top:-8px;justify-content:flex-end">
+  ${locked ? '' : `<div class="justify-end pull-up toolbar">
     <span class="muted">Compare readings:</span>
     <button class="btn ghost small" data-extraction-source="pdf_text">PDF text</button>
     <button class="btn ghost small" data-extraction-source="ocr">OCR</button>
@@ -1122,11 +1269,11 @@ function reviewScreen(note, q) {
       <header>
         <span>${esc(file ? file.original_name : 'No copy attached')}</span>
         <span class="spacer"></span>
-        ${file ? `<a class="btn ghost small" href="/api/files/${file.id}?download=1" download style="color:#cfd8e3">Download</a>` : ''}
+        ${file ? `<a class="on-dark btn ghost small" href="/api/files/${file.id}?download=1" download>Download</a>` : ''}
       </header>
       ${filePreview(file)}
-      ${(q.files || []).length > 1 ? `<div style="padding:8px 12px;background:#1f2731">
-        ${q.files.map((f, i) => `<a class="btn ghost small" href="/api/files/${f.id}" target="_blank" style="color:#cfd8e3">Page ${i + 1}</a>`).join(' ')}
+      ${(q.files || []).length > 1 ? `<div class="bar-dark">
+        ${q.files.map((f, i) => `<a class="on-dark btn ghost small" href="/api/files/${f.id}" target="_blank">Page ${i + 1}</a>`).join(' ')}
       </div>` : ''}
     </div>
 
@@ -1153,7 +1300,7 @@ function reviewScreen(note, q) {
               <div class="field"><span>Validity (days)</span><input type="number" name="validity_days" value="${q.validity_days ?? ''}"></div>
             </div>
 
-            <h4 style="margin-top:16px">Delivery</h4>
+            <h4 class="mt-4">Delivery</h4>
             <div class="field-row">
               <div class="field"><span>Delivery (days)</span><input type="number" name="delivery_days" value="${q.delivery_days ?? ''}"></div>
               <div class="field"><span>Basis</span><input name="delivery_basis" value="${esc(q.delivery_basis || '')}" placeholder="FOR site / ex-works"></div>
@@ -1161,7 +1308,7 @@ function reviewScreen(note, q) {
             <div class="field"><span>Delivery as written on the quotation</span>
               <input name="delivery_text" value="${esc(q.delivery_text || '')}"></div>
 
-            <h4 style="margin-top:16px">Payment terms</h4>
+            <h4 class="mt-4">Payment terms</h4>
             <div class="field-row">
               <div class="field"><span>Advance %</span><input type="number" step="0.01" name="advance_percent" value="${q.advance_percent ?? ''}"></div>
               <div class="field"><span>Credit days</span><input type="number" name="credit_days" value="${q.credit_days ?? ''}"></div>
@@ -1171,7 +1318,7 @@ function reviewScreen(note, q) {
             <div class="field"><span>Terms as written</span>
               <input name="payment_terms_text" value="${esc(q.payment_terms_text || '')}"></div>
 
-            <h4 style="margin-top:16px">Commercials</h4>
+            <h4 class="mt-4">Commercials</h4>
             <div class="field-row">
               <div class="field"><span>Discount ₹</span><input type="number" step="0.01" name="discount_amount" value="${q.discount_amount ?? 0}"></div>
               <div class="field"><span>Freight ₹</span><input type="number" step="0.01" name="freight_amount" value="${q.freight_amount ?? 0}"></div>
@@ -1220,7 +1367,7 @@ function reviewScreen(note, q) {
         </tr></tfoot>
       </table>
     </div>
-    ${locked ? '' : `<div class="card-body" style="border-top:1px solid var(--line-2);display:flex;gap:8px;align-items:center">
+    ${locked ? '' : `<div class="border-top hstack card-body">
       <button class="btn" id="save-lines">Save lines</button>
       <button class="btn good" id="confirm-quote">
         ${q.extraction_status === 'reviewed' ? 'Re-confirm' : 'I have checked this against the copy — confirm'}
@@ -1236,7 +1383,7 @@ function filePreview(file) {
   if (name.endsWith('.pdf')) return `<iframe src="/api/files/${file.id}#view=FitH" title="Quotation"></iframe>`;
   if (/\.(png|jpe?g|webp|bmp|gif|tiff?)$/.test(name)) return `<img src="/api/files/${file.id}" alt="Quotation">`;
   return `<div class="no-file">${esc(file.original_name)} cannot be shown here.<br>
-    <a href="/api/files/${file.id}?download=1" style="color:#9fb6d4">Download it</a> to check the figures.</div>`;
+    <a href="/api/files/${file.id}?download=1" class="on-dark-2">Download it</a> to check the figures.</div>`;
 }
 
 function lineRow(item, index, locked) {
@@ -1245,11 +1392,11 @@ function lineRow(item, index, locked) {
     <td class="shrink">${index + 1}</td>
     <td><input name="description" value="${esc(item.description || '')}" ${attrs}>
       ${item.needs_review ? '<div class="flag">This line did not multiply out — check it.</div>' : ''}</td>
-    <td class="shrink"><input name="quantity" type="number" step="0.001" style="width:72px" value="${item.quantity ?? 1}" ${attrs}></td>
-    <td class="shrink"><input name="unit" style="width:58px" value="${esc(item.unit || 'Nos')}" ${attrs}></td>
-    <td class="shrink"><input name="hsn_sac" style="width:84px" value="${esc(item.hsn_sac || '')}" placeholder="if shown" ${attrs}></td>
-    <td class="shrink"><input name="rate" type="number" step="0.0001" style="width:96px" value="${item.rate ?? 0}" ${attrs}></td>
-    <td class="shrink"><input name="amount" type="number" step="0.01" style="width:104px" value="${item.amount ?? ''}" ${attrs}></td>
+    <td class="shrink"><input name="quantity" type="number" step="0.001" class="w-72" value="${item.quantity ?? 1}" ${attrs}></td>
+    <td class="shrink"><input name="unit" class="w-60" value="${esc(item.unit || 'Nos')}" ${attrs}></td>
+    <td class="shrink"><input name="hsn_sac" class="w-88" value="${esc(item.hsn_sac || '')}" placeholder="if shown" ${attrs}></td>
+    <td class="shrink"><input name="rate" type="number" step="0.0001" class="w-104" value="${item.rate ?? 0}" ${attrs}></td>
+    <td class="shrink"><input name="amount" type="number" step="0.01" class="w-104" value="${item.amount ?? ''}" ${attrs}></td>
     <td class="shrink center"><input name="not_quoted" type="checkbox" ${item.not_quoted ? 'checked' : ''} ${attrs}></td>
     <td class="shrink center"><input name="is_optional" type="checkbox" ${item.is_optional ? 'checked' : ''} ${attrs}></td>
     <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-line>✕</button>'}</td>
@@ -1423,7 +1570,7 @@ WIRE.quotations = (note) => {
             </tr>`;
           }).join('')}</tbody>
         </table>
-        <p class="muted" style="margin-top:10px">Earlier versions take no part in the comparison.
+        <p class="mt-2 muted">Earlier versions take no part in the comparison.
         Deleting the current version brings the one before it back.</p>`);
     });
   });
@@ -1431,7 +1578,7 @@ WIRE.quotations = (note) => {
   view().querySelectorAll('[data-delete-quote]').forEach((button) => {
     button.addEventListener('click', async (event) => {
       event.stopPropagation();
-      if (!confirm('Remove this quotation and its attachment?')) return;
+      if (!await confirmDialog({ title: 'Remove this quotation?', body: 'The quotation and its attachment will be removed from the note.', confirmLabel: 'Remove', danger: true })) return;
       try {
         await api.del(`/quotations/${button.dataset.deleteQuote}`);
         toast('Quotation removed.');
@@ -1467,7 +1614,7 @@ WIRE.quotations = (note) => {
   });
 
   el('reextract')?.addEventListener('click', async () => {
-    if (!confirm('Read the attachment again? Any corrections you made to the lines will be replaced.')) return;
+    if (!await confirmDialog({ title: 'Read the attachment again?', body: 'Any corrections you made to the lines will be replaced.', confirmLabel: 'Read again' })) return;
     try {
       const result = await api.post(`/quotations/${q.id}/reextract`, {});
       toast(`Read again at ${result.extraction.confidence}% confidence.`, 'good');
@@ -1476,7 +1623,7 @@ WIRE.quotations = (note) => {
   });
 
   el('read-deeper')?.addEventListener('click', async () => {
-    if (!confirm('Read this attachment again with the AI reader? Any corrections you made to the lines will be replaced.')) return;
+    if (!await confirmDialog({ title: 'Read again with the AI reader?', body: 'Any corrections you made to the lines will be replaced.', confirmLabel: 'Read again' })) return;
     const button = el('read-deeper');
     button.disabled = true;
     button.textContent = 'Reading deeper…';
@@ -1676,7 +1823,7 @@ function compareTab(note) {
               ? `<span class="badge hold">v${r.version_no} of ${r.version_count}</span>` : '<span class="muted">first offer</span>'))}
             ${line('First offer', (r) => (r.first_offer !== null ? money(r.first_offer) : '—'))}
             ${line('Negotiated', (r) => (r.negotiated > 0
-              ? `<span style="color:var(--good);font-weight:600">−${money(r.negotiated)}</span>` : '—'))}
+              ? `<span class="text-good fw-semi">−${money(r.negotiated)}</span>` : '—'))}
           ` : ''}
 
           ${section('Delivery')}
@@ -1696,8 +1843,8 @@ function compareTab(note) {
           ${note.criteria.length ? section('Assessment criteria') : ''}
           ${note.criteria.map((criterion) => `<tr>
             <th class="rowlabel">${esc(criterion.label)}
-              ${criterion.is_mandatory ? '<span class="badge bad" style="font-size:10px">must</span>' : ''}
-              ${criterion.requirement ? `<br><span class="muted" style="font-weight:400">${esc(criterion.requirement)}</span>` : ''}</th>
+              ${criterion.is_mandatory ? '<span class="text-xxs badge bad">must</span>' : ''}
+              ${criterion.requirement ? `<br><span class="fw-normal muted">${esc(criterion.requirement)}</span>` : ''}</th>
             ${rows.map((r) => {
               const value = criterion.values?.[r.quotation_id] || {};
               return `<td class="${r.is_selected ? 'selected-col' : ''}">
@@ -1763,7 +1910,7 @@ function compareTab(note) {
         </tbody>
       </table>
     </div>
-    ${locked ? '' : '<div class="card-body" style="border-top:1px solid var(--line-2)"><button class="btn primary" id="save-criteria">Save criteria and scores</button></div>'}
+    ${locked ? '' : '<div class="border-top card-body"><button class="btn primary" id="save-criteria">Save criteria and scores</button></div>'}
   </div>`;
 }
 
@@ -1776,16 +1923,16 @@ function criterionRow(criterion, index, rows, locked) {
         `<option value="${c}" ${criterion.category === c ? 'selected' : ''}>${c}</option>`).join('')}
     </select></td>
     <td><input name="requirement" value="${esc(criterion.requirement || '')}" ${attrs}></td>
-    <td class="shrink"><input name="weight" type="number" step="0.5" style="width:60px" value="${criterion.weight ?? 1}" ${attrs}></td>
+    <td class="shrink"><input name="weight" type="number" step="0.5" class="w-60" value="${criterion.weight ?? 1}" ${attrs}></td>
     <td class="shrink center"><input name="is_mandatory" type="checkbox" ${criterion.is_mandatory ? 'checked' : ''} ${attrs}></td>
     ${rows.map((r) => {
       const value = criterion.values?.[r.quotation_id] || {};
       return `<td data-quote="${r.quotation_id}">
         <input name="value_text" value="${esc(value.value_text || '')}" placeholder="what they offer" ${attrs}>
-        <div style="display:flex;gap:3px;margin-top:3px;align-items:center">
-          <input name="score" type="number" min="0" max="10" step="0.5" style="width:58px"
+        <div class="hstack gap-1 mt-1">
+          <input name="score" type="number" min="0" max="10" step="0.5" class="w-60"
                  value="${value.score ?? ''}" placeholder="/10" ${attrs}>
-          <select name="complies" style="width:auto;flex:1" ${attrs}>
+          <select name="complies" class="w-auto flex-1" ${attrs}>
             <option value="" ${value.complies === null || value.complies === undefined ? 'selected' : ''}>—</option>
             <option value="1" ${value.complies === true ? 'selected' : ''}>complies</option>
             <option value="0" ${value.complies === false ? 'selected' : ''}>no</option>
@@ -1920,7 +2067,7 @@ function itemsTab(note) {
         </tfoot>
       </table>
     </div>
-    ${locked ? '' : '<div class="card-body" style="border-top:1px solid var(--line-2)"><button class="btn primary" id="save-items">Save the schedule</button></div>'}
+    ${locked ? '' : '<div class="border-top card-body"><button class="btn primary" id="save-items">Save the schedule</button></div>'}
   </div>
 
   ${t.mixedRates ? '<div class="notice info">This note carries more than one GST rate. Accounts will confirm the rate on each line.</div>' : ''}`;
@@ -1934,16 +2081,16 @@ function itemRow(item, index, locked) {
   return `<tr data-item data-id="${item.id || ''}" data-source-req-item="${esc(item.source_requisition_item_id || '')}">
     <td class="shrink">${index + 1}</td>
     <td><input name="description" value="${esc(item.description || '')}" ${attrs}></td>
-    <td class="shrink"><input name="hsn_sac" style="width:84px" value="${esc(item.hsn_sac || '')}" ${attrs}></td>
-    <td class="shrink"><input name="quantity" type="number" step="0.001" style="width:76px" value="${item.quantity ?? 1}" ${attrs}></td>
-    <td class="shrink"><input name="unit" style="width:58px" value="${esc(item.unit || 'Nos')}" ${attrs}></td>
-    <td class="shrink"><input name="rate" type="number" step="0.0001" style="width:100px" value="${item.rate ?? 0}" ${attrs}></td>
-    <td class="shrink"><input name="amount" type="number" step="0.01" style="width:108px" value="${item.amount ?? ''}" ${attrs}></td>
-    <td class="shrink"><select name="supply_type" style="width:96px" ${attrs}>
+    <td class="shrink"><input name="hsn_sac" class="w-88" value="${esc(item.hsn_sac || '')}" ${attrs}></td>
+    <td class="shrink"><input name="quantity" type="number" step="0.001" class="w-72" value="${item.quantity ?? 1}" ${attrs}></td>
+    <td class="shrink"><input name="unit" class="w-60" value="${esc(item.unit || 'Nos')}" ${attrs}></td>
+    <td class="shrink"><input name="rate" type="number" step="0.0001" class="w-104" value="${item.rate ?? 0}" ${attrs}></td>
+    <td class="shrink"><input name="amount" type="number" step="0.01" class="w-104" value="${item.amount ?? ''}" ${attrs}></td>
+    <td class="shrink"><select name="supply_type" class="w-104" ${attrs}>
       ${[['goods', 'Goods'], ['services', 'Services'], ['works_contract', 'Works']].map(([v, l]) =>
         `<option value="${v}" ${item.supply_type === v ? 'selected' : ''}>${l}</option>`).join('')}
     </select></td>
-    <td class="shrink"><input name="gst_rate" type="number" step="0.01" style="width:66px" value="${item.gst_rate ?? 18}" ${attrs}>
+    <td class="shrink"><input name="gst_rate" type="number" step="0.01" class="w-72" value="${item.gst_rate ?? 18}" ${attrs}>
       ${corrected ? `<div class="flag">accounts: ${item.verified_gst_rate}%</div>` : ''}</td>
     <td class="shrink center">${item.tax_verified
       ? '<span class="badge approved">Yes</span>'
@@ -1982,7 +2129,7 @@ WIRE.items = (note) => {
   });
 
   el('copy-from-quote')?.addEventListener('click', async () => {
-    if (!confirm('Replace the priced schedule with the selected vendor\'s quoted lines?')) return;
+    if (!await confirmDialog({ title: 'Replace the priced schedule?', body: 'The schedule will be replaced with the selected vendor\'s quoted lines.', confirmLabel: 'Replace' })) return;
     try {
       await api.post(`/notes/${note.id}/items/from-quotation`, {
         quotation_id: note.selected_quotation_id, replace: true,
@@ -2061,7 +2208,7 @@ function accountsTab(note) {
               <td class="num shrink">${money(amount)}</td>
               <td class="shrink">${esc(item.supply_type)}</td>
               <td class="shrink center">${item.gst_rate}%</td>
-              <td class="shrink"><input name="verified_gst_rate" type="number" step="0.01" style="width:72px"
+              <td class="shrink"><input name="verified_gst_rate" type="number" step="0.01" class="w-72"
                 value="${item.verified_gst_rate ?? item.gst_rate}" ${canEdit ? '' : 'disabled'}></td>
               <td><input name="tax_remark" value="${esc(item.tax_remark || '')}"
                 placeholder="why the rate differs, if it does" ${canEdit ? '' : 'disabled'}></td>
@@ -2072,7 +2219,7 @@ function accountsTab(note) {
         </tbody>
       </table>
     </div>
-    ${canEdit ? `<div class="card-body" style="border-top:1px solid var(--line-2);display:flex;gap:8px">
+    ${canEdit ? `<div class="border-top flex card-body">
       <button class="btn primary" id="save-tax">${isAccounts ? 'Save the tax check' : 'Save prepared rates'}</button>
       ${isAccounts ? '<button class="btn" id="verify-all">Confirm every line at the proposed rate</button>' : ''}
     </div>` : ''}
@@ -2086,19 +2233,19 @@ function accountsTab(note) {
       </header>
       <div class="card-body">
         <div id="checklist-output"><p class="muted">${canEdit ? 'Run the checks to cross-verify the GSTIN against the PAN and look for a duplicate payment.' : 'Vendor verification and duplicate-payment findings appear here.'}</p></div>
-        <form id="accounts-form" ${canEdit ? '' : 'inert'} style="margin-top:14px">
-          <label style="display:block;margin-bottom:7px">
+        <form id="accounts-form" ${canEdit ? '' : 'inert'} class="mt-3">
+          <label class="d-block mb-2">
             <input type="checkbox" name="gst_number_checked" ${accounts.gst_number_checked ? 'checked' : ''}>
             GST number verified on the portal</label>
           <div class="field"><input name="gst_status" value="${esc(accounts.gst_status || '')}" placeholder="e.g. Active, regular taxpayer"></div>
-          <label style="display:block;margin-bottom:7px">
+          <label class="d-block mb-2">
             <input type="checkbox" name="pan_number_checked" ${accounts.pan_number_checked ? 'checked' : ''}>
             PAN verified</label>
           <div class="field"><input name="pan_status" value="${esc(accounts.pan_status || '')}" placeholder="e.g. Valid, matches the GSTIN"></div>
-          <label style="display:block;margin-bottom:5px"><input type="checkbox" name="bank_details_checked" ${accounts.bank_details_checked ? 'checked' : ''}> Bank details checked against a cancelled cheque</label>
-          <label style="display:block;margin-bottom:5px"><input type="checkbox" name="msme_checked" ${accounts.msme_checked ? 'checked' : ''}> MSME status checked</label>
-          <label style="display:block;margin-bottom:5px"><input type="checkbox" name="duplicate_checked" ${accounts.duplicate_checked ? 'checked' : ''}> Checked for a duplicate payment</label>
-          <label style="display:block;margin-bottom:5px"><input type="checkbox" name="budget_checked" ${accounts.budget_checked ? 'checked' : ''}> Budget availability confirmed</label>
+          <label class="d-block mb-1"><input type="checkbox" name="bank_details_checked" ${accounts.bank_details_checked ? 'checked' : ''}> Bank details checked against a cancelled cheque</label>
+          <label class="d-block mb-1"><input type="checkbox" name="msme_checked" ${accounts.msme_checked ? 'checked' : ''}> MSME status checked</label>
+          <label class="d-block mb-1"><input type="checkbox" name="duplicate_checked" ${accounts.duplicate_checked ? 'checked' : ''}> Checked for a duplicate payment</label>
+          <label class="d-block mb-1"><input type="checkbox" name="budget_checked" ${accounts.budget_checked ? 'checked' : ''}> Budget availability confirmed</label>
         </form>
       </div>
     </div>
@@ -2110,7 +2257,7 @@ function accountsTab(note) {
       </header>
       <div class="card-body">
         <form id="deduction-form" ${canEdit ? '' : 'inert'}>
-          <label style="display:block;margin-bottom:8px">
+          <label class="d-block mb-2">
             <input type="checkbox" name="tds_applicable" ${accounts.tds_applicable ? 'checked' : ''}> TDS applies</label>
           <div class="field-row">
             <div class="field"><span>Section</span>
@@ -2123,7 +2270,7 @@ function accountsTab(note) {
           </div>
           <div class="field"><span>Remark</span><input name="tds_remark" value="${esc(accounts.tds_remark || '')}"></div>
 
-          <label style="display:block;margin:14px 0 8px">
+          <label class="d-block mt-3 mb-2">
             <input type="checkbox" name="tcs_applicable" ${accounts.tcs_applicable ? 'checked' : ''}> TCS applies</label>
           <div class="field-row">
             <div class="field"><span>Section</span>
@@ -2135,11 +2282,11 @@ function accountsTab(note) {
             <div class="field"><span>Base ₹</span><input type="number" step="0.01" name="tcs_base" value="${accounts.tcs_base ?? note.totals.grandTotal}"></div>
           </div>
           <div class="field"><span>Remark</span><input name="tcs_remark" value="${esc(accounts.tcs_remark || '')}"></div>
-          <label style="display:block;margin:14px 0 8px">
+          <label class="d-block mt-3 mb-2">
             <input type="checkbox" name="gst_hold" ${accounts.gst_hold ? 'checked' : ''}> Hold GST (₹${money(note.totals.gstTotal)}) until it is released</label>
           <div class="field"><span>Why GST is held / when it is released</span>
             <input name="gst_hold_remark" value="${esc(accounts.gst_hold_remark || '')}" placeholder="For example: released once the invoice reflects in GSTR-2B"></div>
-          <p class="muted" style="margin-top:-4px">Pay Notes for this note start with GST held on every invoice line; the preparer or Accounts can change it line by line there.</p>
+          <p class="pull-up muted">Pay Notes for this note start with GST held on every invoice line; the preparer or Accounts can change it line by line there.</p>
           <div class="field"><span>Accounts remarks (printed on the note)</span>
             <textarea name="remarks">${esc(accounts.remarks || '')}</textarea></div>
           ${canEdit ? `<button class="btn primary" type="submit">${isPreparer ? 'Save prepared Accounts details' : 'Save'}</button>` : ''}
@@ -2155,7 +2302,7 @@ function accountsTab(note) {
     </div>
   </div>
 
-  ${isAccounts && !['approved', 'pending_closure', 'closed'].includes(note.status) ? `<div class="card"><div class="card-body" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+  ${isAccounts && !['approved', 'pending_closure', 'closed'].includes(note.status) ? `<div class="card"><div class="hstack gap-3 flex-wrap card-body">
     <button class="btn primary" id="accounts-verified">${accountsVerified ? 'Update verifying person' : 'Accounts verified'}</button>
     <span class="muted">${accountsVerified ? `Confirmed by ${esc(accounts.workflow_reviewer_name)}. Any saved Accounts change clears this confirmation.` : 'This confirms the Accounts review and supplies the signer name.'}</span>
   </div></div>` : ''}
@@ -2240,7 +2387,7 @@ WIRE.accounts = (note) => {
       output.innerHTML = result.findings.length
         ? result.findings.map((finding) => {
           const kind = finding.level === 'blocking' ? 'warn' : finding.level === 'good' ? 'good' : 'amber';
-          return `<div class="notice ${kind}" style="margin-bottom:7px">
+          return `<div class="mb-2 notice ${kind}">
             <strong>${esc(finding.label)}</strong>${esc(finding.message)}</div>`;
         }).join('')
         : '<p class="muted">Nothing to report.</p>';
@@ -2331,7 +2478,7 @@ function scheduleTab(note) {
         </tfoot>
       </table>
     </div>
-    ${locked ? '' : '<div class="card-body" style="border-top:1px solid var(--line-2)"><button class="btn primary" id="save-milestones">Save the schedule</button></div>'}
+    ${locked ? '' : '<div class="border-top card-body"><button class="btn primary" id="save-milestones">Save the schedule</button></div>'}
   </div>
 
   <div id="schedule-warning">${!schedule.reconciles && schedule.rows.length ? `<div class="notice amber">
@@ -2346,15 +2493,15 @@ function milestoneRow(m, index, locked, hasDeductions = false) {
     <td class="shrink">${index + 1}</td>
     <td><input name="milestone" value="${esc(m.milestone || '')}" ${attrs}></td>
     <td><input name="trigger_event" value="${esc(m.trigger_event || '')}" placeholder="PO release / proforma invoice" ${attrs}></td>
-    <td class="shrink"><input name="due_offset_days" type="number" style="width:62px" value="${m.due_offset_days ?? ''}" ${attrs}></td>
-    <td class="shrink"><input name="percent" type="number" step="0.01" style="width:68px" value="${m.percent ?? ''}" ${percentAttrs}></td>
-    <td class="shrink"><select name="basis" style="width:88px" ${attrs}>
+    <td class="shrink"><input name="due_offset_days" type="number" class="w-60" value="${m.due_offset_days ?? ''}" ${attrs}></td>
+    <td class="shrink"><input name="percent" type="number" step="0.01" class="w-72" value="${m.percent ?? ''}" ${percentAttrs}></td>
+    <td class="shrink"><select name="basis" class="w-88" ${attrs}>
       <option value="grand_total" ${m.basis === 'grand_total' ? 'selected' : ''}>Gross</option>
       <option value="basic" ${m.basis === 'basic' ? 'selected' : ''}>Basic</option>
       <option value="gst" ${m.basis === 'gst' ? 'selected' : ''}>GST only</option>
       <option value="balance_gst" ${m.basis === 'balance_gst' ? 'selected' : ''}>Balance + GST</option>
     </select></td>
-    <td class="shrink"><input name="fixed_amount" type="number" step="0.01" style="width:100px" value="${m.fixed_amount ?? ''}" ${attrs}></td>
+    <td class="shrink"><input name="fixed_amount" type="number" step="0.01" class="w-104" value="${m.fixed_amount ?? ''}" ${attrs}></td>
     <td class="shrink center"><input name="is_retention" type="checkbox" ${m.is_retention ? 'checked' : ''} ${attrs}></td>
     <td class="num shrink"><span data-milestone-amount>${money(m.amount)}</span>
       <small class="muted" data-milestone-tax>${hasDeductions
@@ -2567,11 +2714,11 @@ function workflowActions(note) {
         ` : ''}
 
         ${canRequestEdits ? `
-          <div class="card-body" style="border:1px solid var(--line);border-radius:8px;margin-top:12px;padding:12px">
-            <label style="display:flex;gap:8px;align-items:center;font-weight:600">
+          <div class="panel mt-3 card-body">
+            <label class="hstack fw-semi">
               <input type="checkbox" id="edit-required-toggle"> Edits are required from the preparer
             </label>
-            <div id="edit-request-fields" hidden style="margin-top:10px">
+            <div id="edit-request-fields" hidden class="mt-2">
               <div class="field"><span>Describe the required changes</span>
                 <textarea id="edit-request-text" rows="3" placeholder="For example: correct the GST rate and update the payment schedule."></textarea></div>
               <button class="btn danger" id="send-edit-request">Return note to preparer</button>
@@ -2582,7 +2729,7 @@ function workflowActions(note) {
           <h4>This note is waiting on you at the ${esc(STAGE_LABEL[currentStage].toLowerCase())} stage</h4>
           ${currentStage === 'accounts' ? `<div class="notice info">The accounts checks must be complete before this can be approved. <a href="#notes/${note.id}/accounts">Open the Accounts tab →</a></div>` : ''}
           <div class="field"><span>Comments</span><textarea id="decision-comments" rows="3"></textarea></div>
-          <div style="display:flex;gap:8px">
+          <div class="flex">
             <button class="btn good" data-decision="approved">Approve</button>
             <button class="btn" data-decision="on_hold">Put on hold</button>
             <button class="btn danger" data-decision="rejected">Reject</button>
@@ -2597,13 +2744,13 @@ function workflowActions(note) {
             : `This note is at the ${esc(note.status === 'pending_check' ? 'Checker and Accounts' : STAGE_LABEL[currentStage] || note.status)} stage. There is nothing for you to do on it.`}</p>` : ''}
 
         ${state.user.role === 'admin' && ['pending_check', 'pending_verify', 'pending_approval', 'on_hold'].includes(note.status) && !note.edit_request_pending ? `
-          <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px">
+          <div class="divider-top">
             <button class="btn wide" id="admin-approve-all">Approve on behalf of everyone remaining (admin)</button>
-            <p class="muted" style="margin-top:6px">Marks every open step approved and completes the note. Each of those signatures shows your name as an admin override.</p>
+            <p class="mt-2 muted">Marks every open step approved and completes the note. Each of those signatures shows your name as an admin override.</p>
           </div>` : ''}
 
         ${['on_hold', 'rejected'].includes(note.status) && !note.edit_request_pending && (state.user.role === 'admin' || note.prepared_by === state.user.id)
-          ? '<button class="btn wide" id="resume-note" style="margin-top:9px">Put it back into the flow</button>' : ''}`;
+          ? '<button class="mt-2 btn wide" id="resume-note">Put it back into the flow</button>' : ''}`;
 }
 
 WIRE.workflow = (note) => wireWorkflowActions(note);
@@ -2619,7 +2766,7 @@ function wireWorkflowActions(note) {
         <p class="muted">Their signatures will show <b>${esc(state.user.full_name)}</b> as an admin override, and the note moves straight to payment.</p>
         <div class="field"><span>Reason (recorded in the history)</span>
           <textarea name="comments" rows="2" placeholder="For example: approved in the meeting of 11 December; signatures taken on paper."></textarea></div>
-        <div style="display:flex;gap:8px;justify-content:flex-end">
+        <div class="flex justify-end">
           <button class="btn" type="button" id="admin-approve-cancel">Cancel</button>
           <button class="btn good" type="submit">Approve for everyone</button>
         </div>
@@ -2758,10 +2905,10 @@ const roleOptions = (selected) => ROLE_GUIDE
   .map((r) => `<option value="${r.value}" ${r.value === selected ? 'selected' : ''}>${esc(r.label)}</option>`)
   .join('');
 
-const roleHelp = () => `<details style="margin:-4px 0 12px">
-  <summary class="muted" style="cursor:pointer;font-size:12.5px">What can each role do?</summary>
-  <ul style="margin:7px 0 0;padding-left:18px;font-size:12.5px" class="muted">
-    ${ROLE_GUIDE.map((r) => `<li style="margin-bottom:4px"><b>${esc(r.label)}</b> — ${esc(r.can)}</li>`).join('')}
+const roleHelp = () => `<details class="pull-up">
+  <summary class="pointer text-sm muted">What can each role do?</summary>
+  <ul class="list-tight muted">
+    ${ROLE_GUIDE.map((r) => `<li class="mb-1"><b>${esc(r.label)}</b> — ${esc(r.can)}</li>`).join('')}
   </ul></details>`;
 
 function usersCard(users) {
@@ -2776,8 +2923,8 @@ function usersCard(users) {
       ${isAdmin ? '<button class="btn small primary" id="new-user">Add a person</button>' : '<span class="muted">Only an administrator can change these</span>'}
     </header>
 
-    ${neverSet && isAdmin ? `<div class="card-body" style="padding-bottom:0">
-      <div class="notice amber" style="margin:0"><strong>${neverSet} account(s) are on a password someone else knows</strong>
+    ${neverSet && isAdmin ? `<div class="pb-0 card-body">
+      <div class="m-0 notice amber"><strong>${neverSet} account(s) are on a password someone else knows</strong>
       Either the shared password from installation, or one an administrator set for them. Ask each person to sign in and
       set their own under <b>${esc(state.user.full_name)} → Change password</b>. Until they do, that account is only as
       private as the password you handed over.</div>
@@ -2789,7 +2936,7 @@ function usersCard(users) {
           <th>Name</th><th>Username</th><th>Designation</th><th>Role</th>
           ${securityColumns}
         </tr></thead>
-        <tbody>${users.map((u) => `<tr${u.is_active ? '' : ' style="opacity:.55"'}>
+        <tbody>${users.map((u) => `<tr${u.is_active ? '' : ' class="dim"'}>
           <td><b>${esc(u.full_name)}</b>${u.id === state.user.id ? ' <span class="badge hold">you</span>' : ''}
             ${isAdmin && u.email ? `<br><span class="muted">${esc(u.email)}</span>` : ''}</td>
           <td class="mono">${esc(u.username)}</td>
@@ -2822,7 +2969,7 @@ function wireUsers() {
         ${roleHelp()}
         <div class="field"><span>Starting password (at least 8 characters)</span>
           <input name="password" required minlength="8" value="${esc(suggestPassword())}">
-          <p class="muted" style="margin:5px 0 0">Give this to them directly, not by email if you can avoid it.
+          <p class="m-0 mt-1 muted">Give this to them directly, not by email if you can avoid it.
           They should set their own as soon as they sign in — until they do, this account shows as
           <b>not yet</b> in the list above.</p></div>
         <button class="btn primary wide" type="submit">Create</button>
@@ -2854,20 +3001,20 @@ function wireUsers() {
           <div class="field"><span>Email</span><input name="email" type="email" value="${esc(user.email || '')}"></div>
           <div class="field"><span>Role</span><select name="role">${roleOptions(user.role)}</select></div>
           ${roleHelp()}
-          <p class="muted" style="margin-bottom:12px">Username <b class="mono">${esc(user.username)}</b> cannot be changed —
+          <p class="mb-3 muted">Username <b class="mono">${esc(user.username)}</b> cannot be changed —
           it appears against every decision this person has recorded.</p>
 
-          <label style="display:block;margin-bottom:12px">
+          <label class="d-block mb-3">
             <input type="checkbox" name="is_active" ${user.is_active ? 'checked' : ''} ${isSelf ? 'disabled' : ''}>
             Active — can sign in
             ${isSelf ? '<span class="muted">(you cannot deactivate your own account)</span>' : ''}
           </label>
-          <p class="muted" style="margin:-8px 0 14px">Deactivate rather than delete someone who has left.
+          <p class="pull-up muted">Deactivate rather than delete someone who has left.
           Their past decisions stay on the notes they signed.</p>
 
           <div class="field"><span>Reset their password (leave blank to keep it)</span>
             <input name="password" minlength="8" placeholder="at least 8 characters">
-            <p class="muted" style="margin:5px 0 0">Use this only when someone is locked out. They should then set
+            <p class="m-0 mt-1 muted">Use this only when someone is locked out. They should then set
             their own, since a password you typed is one two people know.</p></div>
 
           <button class="btn primary wide" type="submit">Save</button>
@@ -2931,6 +3078,8 @@ function changePasswordDialog() {
         new_password: form.new_password,
       });
       closeModal();
+      state.user.password_changed_at = new Date().toISOString();
+      showWho();
       toast('Password changed. It is yours alone now.', 'good');
     } catch (error) { showError(error); }
   });
@@ -2949,7 +3098,7 @@ async function renderMasters() {
   state.users = users;
 
   view().innerHTML = `
-  <div class="toolbar"><h1>Masters</h1></div>
+  ${pageHeader({ title: 'Masters', subtitle: 'People who use Approval Notes, and the vendors, projects and requisitions it reads from SiteERP and Reqflow.' })}
 
   ${usersCard(users)}
 
@@ -2968,7 +3117,7 @@ async function renderMasters() {
           <td class="mono">${esc(v.pan_no || '—')}</td>
         </tr>`).join('')}</tbody>
       </table>
-      <p class="muted" style="padding:8px 12px">Add or update vendor records in SiteERP. AppNote reads them live and does not keep a separate editable vendor master.</p>
+      <p class="pad-note muted">Add or update vendor records in SiteERP. AppNote reads them live and does not keep a separate editable vendor master.</p>
     </div>
   </div>
 
@@ -2992,7 +3141,7 @@ async function renderMasters() {
             <td class="mono">${esc(r.ref_number)}</td>
             <td>${fmtDate(r.requisition_date)}</td>
             <td>${esc(truncate(r.purpose, 44))}</td>
-            <td><span class="badge ${r.source_status === 'approved' ? 'approved' : 'draft'}">${esc(r.source_status)}</span></td>
+            <td>${statusChip(humanize(r.source_status), r.source_status === 'approved' ? 'approved' : 'draft')}</td>
           </tr>`).join('')}</tbody></table>
       </div>
     </div>
@@ -3009,10 +3158,10 @@ async function renderMasters() {
 const payNotes = mountPayNotes({
   api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
   openModal, closeModal, downloadFile, STAGE_LABEL, STAGE_ROLE, signsAsSelf, debounce, truncate,
-  refreshInboxCount, pdfPane, wirePdfPane,
+  refreshInboxCount, pdfPane, wirePdfPane, confirmDialog, statusChip, emptyState, pageHeader, readField, humanize,
 });
 
-const dashboard = mountDashboard({ api, esc, money, go, state, view, loading, showError });
+const dashboard = mountDashboard({ api, esc, money, go, state, view, loading, showError, statusChip, emptyState, pageHeader });
 
 // ---------------------------------------------------------------------------
 // Boot

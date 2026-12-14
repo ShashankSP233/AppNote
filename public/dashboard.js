@@ -2,7 +2,7 @@
 // sit, and a few figures chosen for their role.
 
 export function mountDashboard(ctx) {
-  const { api, esc, money, go, state, view, loading } = ctx;
+  const { api, esc, money, go, state, view, loading, statusChip, pageHeader } = ctx;
 
   /** ₹ in lakh and crore, for a tile. */
   const compact = (value) => {
@@ -15,7 +15,7 @@ export function mountDashboard(ctx) {
   const days = (n) => (n == null ? '—' : n === 0 ? 'Today' : `${n} day${n === 1 ? '' : 's'}`);
   /** A week or more at one stage is flagged; the text says it, not only the colour. */
   const age = (n) => (n != null && n >= 7
-    ? `<span class="badge bad">${esc(days(n))}</span>`
+    ? statusChip(days(n), 'rejected')
     : `<span class="age">${esc(days(n))}</span>`);
   const shortNo = (no) => String(no || '').split('/').pop();
 
@@ -145,14 +145,11 @@ export function mountDashboard(ctx) {
     const today = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
     view().innerHTML = `
-      <div class="toolbar">
-        <div>
-          <h1 style="margin:0">${esc(greeting())}, ${esc(user.full_name || '')}</h1>
-          <p class="muted" style="margin:2px 0 0">${esc(user.designation || role)} · ${esc(today)}</p>
-        </div>
-        <div class="spacer"></div>
-        <button class="btn" id="dash-refresh">Refresh</button>
-      </div>
+      ${pageHeader({
+        title: `${greeting()}, ${user.full_name || ''}`,
+        subtitle: today,
+        actions: '<button class="btn" id="dash-refresh">Refresh</button>',
+      })}
 
       <section class="kpi-row" aria-label="Figures">${data.tiles.map((tile) => `
         <div class="kpi ${tile.tone ? `kpi-${tile.tone}` : ''}">
