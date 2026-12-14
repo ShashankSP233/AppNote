@@ -230,6 +230,38 @@ router.get('/', wrap(async (req, res) => {
   res.json({ notes });
 }));
 
+/**
+ * Every payment recorded between two dates (inclusive), oldest first: the
+ * payments register Accounts takes into Excel. Payments on cancelled or
+ * rejected Pay Notes are left out, as they are from the ledger.
+ */
+router.get('/payments', wrap(async (req, res) => {
+  const isoDate = (value) => (/^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) ? String(value) : null);
+  const now = new Date();
+  const fyStartYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+  const from = isoDate(req.query.from) || `${fyStartYear}-04-01`;
+  const to = isoDate(req.query.to) || `${fyStartYear + 1}-03-31`;
+  if (from > to) throw httpError(400, 'The start date is after the end date.');
+
+  const payments = await many(
+    `SELECT pp.id, pp.paid_on, pp.amount, pp.payment_mode, pp.utr_reference,
+            pp.paid_from_company, pp.paid_from_account, pp.remarks, pp.recorded_by_name, pp.recorded_at,
+            p.id AS pay_note_id, p.pay_note_no, p.kind, p.is_advance, p.status AS pay_note_status,
+            n.id AS note_id, n.note_no, n.subject, sel.vendor_name,
+            COALESCE(n.source_requisition_snapshot->>'project_name', pr.name) AS project_name
+       FROM pay_note_payments pp
+       JOIN pay_notes p ON p.id = pp.pay_note_id
+       JOIN approval_notes n ON n.id = p.note_id
+       LEFT JOIN quotations sel ON sel.id = n.selected_quotation_id
+       LEFT JOIN projects pr ON pr.id = n.project_id
+      WHERE pp.paid_on BETWEEN $1::date AND $2::date
+        AND p.status NOT IN ('cancelled','rejected')
+      ORDER BY pp.paid_on, pp.recorded_at, pp.id`,
+    [from, to],
+  );
+  res.json({ from, to, payments });
+}));
+
 /** Pay Notes and closures waiting on the signed-in person. */
 router.get('/inbox', wrap(async (req, res) => {
   res.json(await payNoteInbox(req.user));

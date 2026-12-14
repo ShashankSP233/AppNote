@@ -1700,6 +1700,21 @@ a.tab { text-decoration: none; }
 .template-preview td small { display: block; }
 .template-preview td.num { white-space: nowrap; vertical-align: top; }
 
+/* --- Change history ------------------------------------------------------ */
+
+.history { list-style: none; margin: 0; padding: 0; }
+.history-day { margin: var(--s4) 0 var(--s2); color: var(--muted); font-size: var(--fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.history-day:first-child { margin-top: 0; }
+.history-item { display: grid; grid-template-columns: 52px 1fr; gap: var(--s3); padding: 6px 0; border-top: 1px solid var(--line-2); font-size: var(--fs-sm); line-height: 1.5; }
+.history-day + .history-item { border-top: 0; }
+.history-item time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.history-changes { margin: 4px 0 0; padding-left: 18px; color: var(--ink-2); }
+.history-changes .was { color: var(--muted); text-decoration: line-through; }
+.history-card [data-history-all] { margin-top: var(--s3); }
+.list-export { flex: none; }
+.check-inline { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; }
+.check-inline input { width: auto; margin: 0; }
+
 /* --- Layout utilities ----------------------------------------------------
    Last in the file so a utility beats the component it sits on. */
 

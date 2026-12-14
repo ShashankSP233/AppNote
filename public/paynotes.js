@@ -5,14 +5,14 @@
 // look and behave like the rest of AppNote.
 
 import { computePayNote } from '/shared/paynote-calc.js';
-import { mountList, filterChips } from './list-table.js';
+import { mountList, filterChips, downloadCsv, csvNumber, csvDate, today } from './list-table.js';
 
 export function mountPayNotes(ctx) {
   const {
     api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
     openModal, closeModal, downloadFile, STAGE_LABEL, STAGE_ROLE, signsAsSelf, debounce, truncate,
     pdfViewer, mountPdfViewer, decisionPanel, decisionBar, wireDecision, stepper, stepState, daysSince, confirmDialog, statusChip, emptyState, pageHeader, readField, humanize,
-    info, icon, dropZone, wireDropZone, plainReadOnly,
+    info, icon, dropZone, wireDropZone, plainReadOnly, mountHistory,
   } = ctx;
 
   const PN_STATUS = {
@@ -64,11 +64,13 @@ export function mountPayNotes(ctx) {
       ${pageHeader({
         title: 'Pay Notes',
         subtitle: 'Every fully approved note. Open one to raise its Pay Notes, follow their approval and payment, and close it once it is paid.',
+        actions: '<button class="btn" type="button" id="payments-register">Payments register</button>',
       })}
       <div class="filter-bar">
         <div id="pn-chips"></div>
         <span class="spacer"></span>
         <input type="search" id="pn-search" placeholder="Search number, subject or vendor…" aria-label="Search Pay Notes" value="${esc(filters.q)}">
+        <button class="btn list-export" type="button" id="export-pn" title="Download the notes shown, for Excel">${icon('download')} Export</button>
       </div>
       <div class="card"><div class="card-body tight" id="pn-list"></div></div>`;
 
@@ -105,7 +107,93 @@ export function mountPayNotes(ctx) {
       if (chip) { filters.group = chip.dataset.chip; apply(); }
     });
     el('pn-search').addEventListener('input', debounce((event) => { filters.q = event.target.value.trim(); apply(); }, 150));
+    el('export-pn').addEventListener('click', () => {
+      const rows = list.rows();
+      if (!rows.length) { toast('Nothing to export: clear the filters first.', 'bad'); return; }
+      downloadCsv(`pay-notes-${today()}.csv`, PAY_EXPORT_COLUMNS, rows);
+    });
+    el('payments-register').addEventListener('click', registerDialog);
     apply();
+  }
+
+  /** The Pay Notes list as a spreadsheet, one row per approval note. */
+  const PAY_EXPORT_COLUMNS = [
+    { label: 'Approval note', value: (row) => row.note_no || `#${row.id}` },
+    { label: 'Subject', value: (row) => row.subject },
+    { label: 'Project', value: (row) => row.project_name },
+    { label: 'Vendor', value: (row) => row.selected_vendor },
+    { label: 'Approved on', value: (row) => csvDate(row.approved_at) },
+    { label: 'Approved net (₹)', value: (row) => csvNumber(row.approved_net) },
+    { label: 'Paid (₹)', value: (row) => csvNumber(row.paid) },
+    { label: 'In approval (₹)', value: (row) => csvNumber(row.in_flight) },
+    { label: 'Balance (₹)', value: (row) => csvNumber(row.balance) },
+    { label: 'Pay Notes', value: (row) => csvNumber(row.pay_note_count) },
+    { label: 'Payment', value: (row) => row.payment_status?.label || humanize(row.payment_status?.key) },
+  ];
+
+  /** Every payment in a period, for Accounts to take into Excel. */
+  const REGISTER_COLUMNS = [
+    { label: 'Paid on', value: (p) => csvDate(p.paid_on) },
+    { label: 'Amount (₹)', value: (p) => csvNumber(p.amount) },
+    { label: 'Pay Note', value: (p) => p.pay_note_no },
+    { label: 'Type', value: (p) => `${KIND_LABEL[p.kind] || humanize(p.kind)}${p.is_advance ? ' (advance)' : ''}` },
+    { label: 'Approval note', value: (p) => p.note_no },
+    { label: 'Subject', value: (p) => p.subject },
+    { label: 'Project', value: (p) => p.project_name },
+    { label: 'Vendor', value: (p) => p.vendor_name },
+    { label: 'Mode', value: (p) => p.payment_mode },
+    { label: 'UTR / reference', value: (p) => p.utr_reference },
+    { label: 'Paid from (company)', value: (p) => p.paid_from_company },
+    { label: 'Paid from (account)', value: (p) => p.paid_from_account },
+    { label: 'Remarks', value: (p) => p.remarks },
+    { label: 'Recorded by', value: (p) => p.recorded_by_name },
+  ];
+
+  function registerDialog() {
+    const iso = (date) => date.toLocaleDateString('en-CA');
+    const now = new Date();
+    const fyStart = new Date(now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1, 3, 1);
+    const ranges = {
+      month: [new Date(now.getFullYear(), now.getMonth(), 1), now],
+      last_month: [new Date(now.getFullYear(), now.getMonth() - 1, 1), new Date(now.getFullYear(), now.getMonth(), 0)],
+      fy: [fyStart, now],
+      last_fy: [new Date(fyStart.getFullYear() - 1, 3, 1), new Date(fyStart.getFullYear(), 2, 31)],
+    };
+    openModal('Payments register', `
+      <form id="register-form" class="stack">
+        <p class="muted">Every payment recorded in the period, with its UTR and the account it was paid from, as a file Excel opens.</p>
+        ${filterChips([
+          { key: 'month', label: 'This month' }, { key: 'last_month', label: 'Last month' },
+          { key: 'fy', label: 'This financial year' }, { key: 'last_fy', label: 'Last financial year' },
+        ], 'month', 'Period')}
+        <div class="grid-2">
+          <label class="field"><span>From</span><input type="date" name="from" required value="${iso(ranges.month[0])}"></label>
+          <label class="field"><span>To</span><input type="date" name="to" required value="${iso(ranges.month[1])}"></label>
+        </div>
+        <button class="btn primary wide" type="submit">${icon('download')} Download</button>
+      </form>`);
+    const form = el('register-form');
+    form.addEventListener('click', (event) => {
+      const chip = event.target.closest('[data-chip]');
+      if (!chip) return;
+      const [from, to] = ranges[chip.dataset.chip];
+      form.from.value = iso(from);
+      form.to.value = iso(to);
+      form.querySelectorAll('[data-chip]').forEach((c) => {
+        c.classList.toggle('active', c === chip);
+        c.setAttribute('aria-pressed', String(c === chip));
+      });
+    });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      try {
+        const { from, to, payments } = await api.get(`/paynotes/payments?from=${form.from.value}&to=${form.to.value}`);
+        if (!payments.length) { toast('No payments were recorded in that period.', 'bad'); return; }
+        downloadCsv(`payments-register-${from}-to-${to}.csv`, REGISTER_COLUMNS, payments);
+        closeModal();
+        toast(`${payments.length} payment${payments.length === 1 ? '' : 's'} exported.`, 'good');
+      } catch (error) { showError(error); }
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -465,6 +553,7 @@ export function mountPayNotes(ctx) {
     wirePayments(pn);
     wireOriginalInvoice(pn);
     plainReadOnly(view());
+    mountHistory(el('pn-history'), `/paynotes/${pn.id}/audit`);
   }
 
   /**
@@ -497,7 +586,8 @@ export function mountPayNotes(ctx) {
         ${ledgerCard(pn)}
       </div>
       ${['pending_payment', 'paid'].includes(pn.status) ? paymentCard(pn, canPay) : ''}
-      ${originalInvoiceCard(pn)}`;
+      ${originalInvoiceCard(pn)}
+      <div class="mt-4" id="pn-history"></div>`;
   }
 
   const refresh = (id) => renderPayNote(id);
