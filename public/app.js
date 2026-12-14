@@ -367,10 +367,9 @@ function go(hash) {
 async function route() {
   if (!state.user) return;
 
-  const hash = location.hash.slice(1) || 'dashboard';
+  // Approvers open the app to decide, so they start on their inbox.
+  const hash = location.hash.slice(1) || (state.user.role === 'approver' ? 'inbox' : 'dashboard');
   const [section, id, sub] = hash.split('/');
-  // The inbox is part of Home now; old links and bookmarks land there.
-  if (section === 'inbox') { location.replace('#dashboard'); return; }
   markSection(section);
   closeUserMenu();
   // Only a document view widens the page.
@@ -386,6 +385,8 @@ async function route() {
       await payNotes.renderList();
     } else if (section === 'paynote' && id) {
       await payNotes.renderPayNote(Number(id), sub);
+    } else if (section === 'inbox') {
+      await dashboard.renderInbox();
     } else if (section === 'masters') {
       await renderMasters();
     } else if (section === 'dashboard') {
@@ -404,7 +405,7 @@ window.addEventListener('hashchange', route);
 
 /** Underline the section the page belongs to. */
 function markSection(section) {
-  const owner = { notes: 'notes', paynotes: 'paynotes', paynote: 'paynotes', masters: 'masters' }[section] || 'dashboard';
+  const owner = { inbox: 'inbox', notes: 'notes', paynotes: 'paynotes', paynote: 'paynotes', masters: 'masters' }[section] || 'dashboard';
   document.querySelectorAll('.nav-link').forEach((link) => {
     if (link.dataset.section === owner) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
@@ -502,17 +503,18 @@ function showWho() {
   el('user-button').title = givenPassword ? 'You are still using the password you were given' : '';
 }
 
+/** The badge on Inbox: the same items the Inbox page lists. */
 async function refreshInboxCount() {
   try {
-    const [{ notes }, payNoteCount] = await Promise.all([
-      api.get('/notes/inbox'),
-      payNotes.inboxCount().catch(() => 0),
-    ]);
-    const total = notes.length + payNoteCount;
-    const badge = el('inbox-count');
-    badge.textContent = total;
-    badge.hidden = total === 0;
+    setInboxCount(await dashboard.waitingCount());
   } catch { /* not critical */ }
+}
+
+function setInboxCount(total) {
+  const badge = el('inbox-count');
+  badge.textContent = total;
+  badge.hidden = !total;
+  badge.title = `${total} waiting on you`;
 }
 
 // ---------------------------------------------------------------------------
@@ -3161,7 +3163,7 @@ const payNotes = mountPayNotes({
   refreshInboxCount, pdfPane, wirePdfPane, confirmDialog, statusChip, emptyState, pageHeader, readField, humanize,
 });
 
-const dashboard = mountDashboard({ api, esc, money, go, state, view, loading, showError, statusChip, emptyState, pageHeader });
+const dashboard = mountDashboard({ api, esc, money, go, state, view, loading, showError, statusChip, emptyState, pageHeader, setInboxCount });
 
 // ---------------------------------------------------------------------------
 // Boot

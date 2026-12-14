@@ -59,9 +59,12 @@ async function main() {
   const current = await page.$eval('.nav-link[aria-current=page]', (n) => n.dataset.section).catch(() => null);
   current === 'dashboard' ? ok('signing in lands on Home, marked in the top bar') : bad(`landed on ${current}`);
   await page.evaluate(() => { window.location.hash = '#inbox'; });
-  await page.waitForFunction(() => location.hash === '#dashboard', { timeout: 8000 })
-    .then(() => ok('the old inbox link opens Home'), () => bad('#inbox did not redirect'));
-  await page.waitForSelector('.kpi-row', { timeout: 8000 });
+  await page.waitForSelector('.queue, .empty', { timeout: 8000 })
+    .then(async () => {
+      const shown = await page.$$eval('.queue-item', (n) => n.length);
+      const badge = await page.$eval('#inbox-count', (n) => (n.hidden ? 0 : Number(n.textContent)));
+      shown === badge ? ok(`the inbox lists ${shown} item(s), matching its badge`) : bad(`inbox shows ${shown}, badge says ${badge}`);
+    }, () => bad('the inbox did not render'));
   await tap('#user-button');
   const menuOpen = await page.$eval('#user-menu', (n) => !n.hidden);
   menuOpen ? ok('the account menu opens') : bad('account menu did not open');

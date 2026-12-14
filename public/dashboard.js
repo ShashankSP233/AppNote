@@ -2,7 +2,7 @@
 // sit, and a few figures chosen for their role.
 
 export function mountDashboard(ctx) {
-  const { api, esc, money, go, state, view, loading, statusChip, pageHeader } = ctx;
+  const { api, esc, money, go, state, view, loading, statusChip, pageHeader, emptyState } = ctx;
 
   /** ₹ in lakh and crore, for a tile. */
   const compact = (value) => {
@@ -57,7 +57,7 @@ export function mountDashboard(ctx) {
     const items = [
       ...data.notes.filter((n) => n.on_me).map((n) => ({
         kind: 'Note', href: `#notes/${n.id}`, no: n.note_no, subject: n.subject, vendor: n.vendor,
-        needs: n.action, value: n.value, days: n.days,
+        project: n.project_name, needs: n.action, value: n.value, days: n.days,
       })),
       ...data.pay_notes.filter((p) => p.on_me).map((p) => ({
         kind: 'Pay note', href: `#paynote/${p.id}`, no: `${shortNo(p.pay_note_no)} · ${p.note_no || ''}`, subject: p.subject, vendor: p.vendor,
@@ -173,5 +173,72 @@ export function mountDashboard(ctx) {
     document.getElementById('dash-refresh').addEventListener('click', () => renderDashboard().catch(ctx.showError));
   }
 
-  return { renderDashboard };
+  // ---------------------------------------------------------------------------
+  // To approve: one plain list of everything waiting on the signed-in person,
+  // longest waiting first. Built for people who open the app only to decide.
+  // ---------------------------------------------------------------------------
+
+  const KIND = { Note: 'Approval note', 'Pay note': 'Pay Note', Closure: 'Closure' };
+  let inboxKind = 'all';
+
+  async function renderInbox() {
+    loading('Loading what is waiting on you…');
+    lastData = await api.get('/dashboard');
+    drawInbox();
+  }
+
+  function drawInbox() {
+    const items = waitingItems(lastData);
+    const kinds = ['Note', 'Pay note', 'Closure'].filter((k) => items.some((i) => i.kind === k));
+    if (inboxKind !== 'all' && !kinds.includes(inboxKind)) inboxKind = 'all';
+    const shown = items.filter((i) => inboxKind === 'all' || i.kind === inboxKind);
+    const total = shown.reduce((t, i) => t + (Number(i.value) || 0), 0);
+    ctx.setInboxCount?.(items.length);
+
+    view().innerHTML = `
+      ${pageHeader({
+        title: 'Waiting on you',
+        subtitle: items.length
+          ? `${items.length} item${items.length === 1 ? '' : 's'} waiting for your decision, longest waiting first.`
+          : 'Approval notes and Pay Notes appear here when they reach you.',
+        actions: '<button class="btn" id="inbox-refresh">Refresh</button>',
+      })}
+      ${kinds.length > 1 ? `<div class="dash-filters mb-3" role="group" aria-label="Show">${['all', ...kinds].map((k) => {
+        const count = k === 'all' ? items.length : items.filter((i) => i.kind === k).length;
+        const label = k === 'all' ? 'All' : `${KIND[k]}s`;
+        return `<button type="button" class="dash-filter ${k === inboxKind ? 'active' : ''}" data-kind="${esc(k)}" aria-pressed="${k === inboxKind}">${esc(label)} <span class="count">${count}</span></button>`;
+      }).join('')}</div>` : ''}
+      <div class="card">${shown.length ? `
+        <ul class="queue" aria-label="Waiting on you">${shown.map((item) => `
+          <li><a class="queue-item" href="${esc(item.href)}">
+            <span class="queue-kind"><span class="dash-kind">${esc(KIND[item.kind] || item.kind)}</span>
+              <span class="mono">${esc(item.no || '')}</span></span>
+            <span class="queue-main">
+              <b class="queue-subject">${esc(item.subject || '—')}</b>
+              <span class="muted">${[item.vendor, item.project].filter(Boolean).map(esc).join(' · ') || '&nbsp;'}</span>
+            </span>
+            <span class="queue-amount">${item.value == null ? '' : esc(rupees(item.value))}</span>
+            <span class="queue-needs">${statusChip(item.needs || 'Review', 'pending')}</span>
+            <span class="queue-age">${item.days == null ? '' : age(item.days)}</span>
+            <svg class="queue-go" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </a></li>`).join('')}
+        </ul>
+        ${total ? `<div class="queue-foot muted">Total value ${esc(rupees(total))}</div>` : ''}`
+        : emptyState('You are all caught up', 'Nothing is waiting on you right now.', '', 'check')}
+      </div>`;
+
+    view().querySelectorAll('[data-kind]').forEach((button) => button.addEventListener('click', () => {
+      inboxKind = button.dataset.kind;
+      drawInbox();
+    }));
+    document.getElementById('inbox-refresh').addEventListener('click', () => renderInbox().catch(ctx.showError));
+  }
+
+  /** How many items the Inbox lists, for the badge in the top bar. */
+  async function waitingCount() {
+    return waitingItems(await api.get('/dashboard')).length;
+  }
+
+  return { renderDashboard, renderInbox, waitingCount };
+
 }

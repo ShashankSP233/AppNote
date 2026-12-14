@@ -1145,14 +1145,5 @@ export function mountPayNotes(ctx) {
     }));
   }
 
-  // ---------------------------------------------------------------------------
-  // The count on Home's badge
-  // ---------------------------------------------------------------------------
-
-  async function inboxCount() {
-    const { pay_notes: payNotes, closures } = await api.get('/paynotes/inbox');
-    return payNotes.length + closures.length;
-  }
-
-  return { renderList, renderNotePayments, renderPayNote, inboxCount };
+  return { renderList, renderNotePayments, renderPayNote };
 }
