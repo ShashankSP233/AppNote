@@ -440,9 +440,9 @@ export function mountPayNotes(ctx) {
 
       ${readinessBlock(pn, preparerEdits, pnView === 'document')}
 
-      <div class="tabs">
-        <button class="tab ${pnView === 'document' ? 'active' : ''}" data-pn-view="document">Document</button>
-        <button class="tab ${pnView === 'detail' ? 'active' : ''}" data-pn-view="detail">Working detail</button>
+      <div class="tabs" role="tablist">
+        <button class="tab ${pnView === 'document' ? 'active' : ''}" role="tab" aria-selected="${pnView === 'document'}" data-pn-view="document">Document</button>
+        <button class="tab ${pnView === 'detail' ? 'active' : ''}" role="tab" aria-selected="${pnView === 'detail'}" data-pn-view="detail">Working detail</button>
       </div>
 
       ${pnView === 'document' ? documentView(pn, preparerEdits, myTurn, accountsEdits, canPay) : detailView(pn, preparerEdits, accountsEdits, myTurn, canPay)}`;

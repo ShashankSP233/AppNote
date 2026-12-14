@@ -11,6 +11,20 @@ import { mountDashboard } from './dashboard.js';
 import { pdfViewer, mountPdfViewer } from './pdf-viewer.js';
 import { mountList, filterChips } from './list-table.js';
 
+/**
+ * The button behind a change that is being saved: the one pressed, or the
+ * submit button of the form being typed in. It shows a spinner meanwhile.
+ * A button already busy is managed by its own code and left alone.
+ */
+function busyTrigger() {
+  const active = document.activeElement;
+  const button = active?.closest?.('button.btn') || active?.form?.querySelector?.('button[type=submit].btn');
+  if (!button || button.classList.contains('busy')) return null;
+  button.classList.add('busy');
+  button.setAttribute('aria-busy', 'true');
+  return button;
+}
+
 const api = {
   async call(path, { method = 'GET', body, form } = {}) {
     const options = { method, headers: {} };
@@ -22,7 +36,13 @@ const api = {
       options.body = JSON.stringify(body);
     }
 
-    const response = await fetch(`/api${path}`, options);
+    const trigger = method === 'GET' ? null : busyTrigger();
+    let response;
+    try {
+      response = await fetch(`/api${path}`, options);
+    } finally {
+      if (trigger) { trigger.classList.remove('busy'); trigger.removeAttribute('aria-busy'); }
+    }
     const text = await response.text();
     let payload = null;
     try { payload = text ? JSON.parse(text) : null; } catch { payload = { error: text }; }
@@ -241,12 +261,54 @@ async function downloadFile(button, path, fallbackName) {
   }
 }
 
+let modalOpener = null;
 function openModal(title, html) {
+  if (el('modal').hidden) modalOpener = document.activeElement;
   el('modal-title').textContent = title;
   el('modal-body').innerHTML = html;
   el('modal').hidden = false;
+  // Start on the first thing to fill in, or else the first button in the body.
+  const first = el('modal-body').querySelector('input:not([type=hidden]):not([disabled]), select, textarea, button, [href]');
+  (first || el('modal-close')).focus();
 }
-function closeModal() { el('modal').hidden = true; el('discard-note-prompt').hidden = true; el('modal').classList.remove('new-note-modal'); el('modal-body').innerHTML = ''; }
+function closeModal() {
+  el('modal').hidden = true; el('discard-note-prompt').hidden = true; el('modal').classList.remove('new-note-modal'); el('modal-body').innerHTML = '';
+  // A menu item that opened the modal is hidden by now: go back to its menu button.
+  const back = modalOpener?.closest('.menu') ? modalOpener.closest('.menu').parentElement?.querySelector('[aria-haspopup]') : modalOpener;
+  if (back?.isConnected) back.focus();
+  modalOpener = null;
+}
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type=hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+document.addEventListener('keydown', (event) => {
+  if (el('modal').hidden || !el('confirm').hidden) return;
+  if (event.key === 'Escape') { event.preventDefault(); closeModalOrAskToDiscard(); return; }
+  if (event.key !== 'Tab') return;
+  const scope = el('discard-note-prompt').hidden ? el('modal').querySelector('.modal') : el('discard-note-prompt');
+  const items = [...scope.querySelectorAll(FOCUSABLE)].filter((node) => node.offsetParent !== null);
+  if (!items.length) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (!scope.contains(document.activeElement)) { event.preventDefault(); first.focus(); }
+  else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+});
+
+/*
+ * Arrow keys move along a row of tabs, and up and down a menu, as they do in
+ * any desktop application. Home and End jump to either end.
+ */
+document.addEventListener('keydown', (event) => {
+  const tab = event.target.closest?.('[role=tablist] .tab');
+  const item = event.target.closest?.('.menu .menu-item');
+  const keys = tab ? ['ArrowLeft', 'ArrowRight', 'Home', 'End'] : item ? ['ArrowUp', 'ArrowDown', 'Home', 'End'] : [];
+  if (!keys.includes(event.key)) return;
+  const list = [...(tab ? tab.closest('[role=tablist]').querySelectorAll('.tab') : item.closest('.menu').querySelectorAll('.menu-item'))]
+    .filter((node) => node.offsetParent !== null);
+  const at = list.indexOf(tab || item);
+  const next = { ArrowLeft: at - 1, ArrowUp: at - 1, ArrowRight: at + 1, ArrowDown: at + 1, Home: 0, End: list.length - 1 }[event.key];
+  event.preventDefault();
+  list[(next + list.length) % list.length]?.focus();
+});
 
 function closeModalOrAskToDiscard() {
   const form = el('new-note-form');
@@ -508,6 +570,7 @@ async function route() {
   const [section, id, sub] = hash.split('/');
   markSection(section);
   closeUserMenu();
+  closeNav();
   closeDrawer?.(false);
   // Only a document view widens the page.
   view().classList.remove('doc-wide');
@@ -524,8 +587,13 @@ async function route() {
       await payNotes.renderPayNote(Number(id), sub);
     } else if (section === 'inbox') {
       await dashboard.renderInbox();
-    } else if (section === 'masters') {
+    } else if (section === 'masters' && state.user.role === 'admin') {
       await renderMasters(id);
+    } else if (section === 'masters') {
+      // Masters is for administrators; anyone else lands on Home.
+      history.replaceState(null, '', '#dashboard');
+      markSection('dashboard');
+      await dashboard.renderDashboard();
     } else if (section === 'dashboard') {
       await dashboard.renderDashboard();
     } else {
@@ -540,6 +608,25 @@ async function route() {
 
 window.addEventListener('hashchange', route);
 
+/* On a phone the sections fold into a menu under one button. */
+function closeNav() {
+  document.querySelector('.topbar')?.classList.remove('nav-open');
+  el('nav-toggle')?.setAttribute('aria-expanded', 'false');
+}
+el('nav-toggle')?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  const open = !document.querySelector('.topbar').classList.contains('nav-open');
+  document.querySelector('.topbar').classList.toggle('nav-open', open);
+  el('nav-toggle').setAttribute('aria-expanded', String(open));
+  if (open) document.querySelector('.topnav .nav-link[aria-current="page"], .topnav .nav-link')?.focus();
+});
+document.addEventListener('click', (event) => {
+  if (!event.target.closest('.topnav, #nav-toggle')) closeNav();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && document.querySelector('.topbar.nav-open')) { closeNav(); el('nav-toggle').focus(); }
+});
+
 /** Underline the section the page belongs to. */
 function markSection(section) {
   const owner = { inbox: 'inbox', notes: 'notes', paynotes: 'paynotes', paynote: 'paynotes', masters: 'masters' }[section] || 'dashboard';
@@ -547,6 +634,9 @@ function markSection(section) {
     if (link.dataset.section === owner) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
+  // The phone's menu button names the section you are in.
+  const current = document.querySelector(`.nav-link[data-section="${owner}"]`);
+  if (current && el('nav-toggle-label')) el('nav-toggle-label').textContent = current.firstChild.textContent.trim();
 }
 
 // The account menu: who is signed in, password and sign out.
@@ -629,6 +719,8 @@ function showWho() {
   const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
   const role = user.designation || humanize(user.role);
   el('who-name').textContent = name;
+  // Masters (people, vendors, projects) is for administrators only.
+  document.querySelector('.nav-link[data-section="masters"]').hidden = user.role !== 'admin';
   el('who-role').textContent = role;
   el('menu-name').textContent = name;
   el('menu-role').textContent = `${role} · ${user.username || ''}`;
@@ -652,6 +744,12 @@ function setInboxCount(total) {
   badge.textContent = total;
   badge.hidden = !total;
   badge.title = `${total} waiting on you`;
+  const onMenu = el('nav-toggle-count');
+  if (onMenu) {
+    onMenu.textContent = total;
+    onMenu.hidden = !total;
+    onMenu.title = badge.title;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1859,7 +1957,7 @@ function lineRow(item, index, locked) {
     <td class="shrink"><input name="amount" type="number" step="0.01" class="w-104" value="${item.amount ?? ''}" ${attrs}></td>
     <td class="shrink center"><input name="not_quoted" type="checkbox" ${item.not_quoted ? 'checked' : ''} ${attrs}></td>
     <td class="shrink center"><input name="is_optional" type="checkbox" ${item.is_optional ? 'checked' : ''} ${attrs}></td>
-    <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-line>✕</button>'}</td>
+    <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-line aria-label="Remove this line" title="Remove">✕</button>'}</td>
   </tr>`;
 }
 
@@ -2399,7 +2497,7 @@ function criterionRow(criterion, index, rows, locked) {
           </select>
         </div></td>`;
     }).join('')}
-    <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-criterion>✕</button>'}</td>
+    <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-criterion aria-label="Remove this criterion" title="Remove">✕</button>'}</td>
   </tr>`;
 }
 
@@ -2554,7 +2652,7 @@ function itemRow(item, index, locked) {
     <td class="shrink center">${item.tax_verified
       ? '<span class="badge approved">Checked</span>'
       : '<span class="badge draft">Not yet</span>'}</td>
-    <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-item>✕</button>'}</td>
+    <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-item aria-label="Remove this line" title="Remove">✕</button>'}</td>
   </tr>`;
 }
 
@@ -2982,7 +3080,7 @@ function milestoneRow(m, index, locked, hasDeductions = false) {
       <small class="muted" data-milestone-tax>${hasDeductions
         ? `Gross ${money(m.grossAmount ?? m.amount)} · TDS −${money(m.tdsAmount || 0)} · TCS +${money(m.tcsAmount || 0)}`
         : `Gross ${money(m.grossAmount ?? m.amount)}`}</small></td>
-    <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-milestone>✕</button>'}</td>
+    <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-milestone aria-label="Remove this milestone" title="Remove">✕</button>'}</td>
   </tr>`;
 }
 

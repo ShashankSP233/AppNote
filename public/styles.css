@@ -352,7 +352,7 @@ input, select, textarea {
   box-shadow: var(--shadow-sm);
   transition: border-color .15s, box-shadow .15s;
 }
-input::placeholder, textarea::placeholder { color: var(--faint); }
+input::placeholder, textarea::placeholder { color: #737c8e; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--primary); box-shadow: var(--focus); }
 input:disabled, select:disabled, textarea:disabled { background: var(--band); color: var(--ink-2); box-shadow: none; cursor: not-allowed; }
 input[type=checkbox], input[type=radio] { width: auto; box-shadow: none; accent-color: var(--primary); }
@@ -1592,7 +1592,7 @@ table.data.fit td.num { white-space: nowrap; }
 }
 .sort-btn:hover { color: var(--ink); }
 .sort-btn:focus-visible { outline: none; box-shadow: var(--focus); border-radius: 3px; }
-.sort-mark { color: var(--line-input); font-size: 11px; }
+.sort-mark { color: var(--faint); font-size: 11px; }
 .sort-btn.active { color: var(--primary); }
 .sort-btn.active .sort-mark { color: var(--primary); }
 th.right .sort-btn { flex-direction: row-reverse; }
@@ -1613,6 +1613,82 @@ a.tab { text-decoration: none; }
   .chips { flex-wrap: nowrap; overflow-x: auto; width: 100%; padding-bottom: 2px; }
   .chip { flex: none; }
 }
+
+/* --- Phase 5: phones, keyboards, finish ----------------------------------- */
+
+.nav-toggle { display: none; }
+
+@media (max-width: 760px) {
+  /* One row: brand, the section you are in (it opens the others), account. */
+  :root { --topbar-h: 56px; }
+  .topbar { height: var(--topbar-h); flex-wrap: nowrap; gap: var(--s2); padding: 0 12px; }
+  .brand-name { display: none; }
+  .nav-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--paper);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .nav-toggle svg { width: 18px; height: 18px; flex: none; color: var(--muted); }
+  .nav-toggle-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nav-toggle:focus-visible { outline: none; box-shadow: var(--focus); }
+  .topbar.nav-open .nav-toggle { border-color: var(--primary); }
+
+  .topnav {
+    position: absolute;
+    top: calc(100% + 1px);
+    left: 0;
+    right: 0;
+    order: 0;
+    display: none;
+    flex-direction: column;
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 6px 8px 10px;
+    overflow: visible;
+    border-top: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--paper);
+    box-shadow: var(--shadow-lg);
+    animation: pop .14s var(--ease);
+  }
+  .topbar.nav-open .topnav { display: flex; }
+  .topnav .nav-link { padding: 12px 12px; border-radius: var(--radius); font-size: var(--fs-md); }
+  .topnav .nav-link::after { display: none; }
+  .topnav .nav-link[aria-current="page"] { background: var(--primary-soft); }
+}
+
+/* Lists become stacked cards on a phone: the first column is the title and
+   the rest are label–value lines. */
+.list-sort { display: none; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line-2); font-size: var(--fs-sm); }
+.list-sort select { width: auto; flex: 1; }
+@media (max-width: 760px) {
+  table.data.list-table { min-width: 0; }
+  table.list-table thead { display: none; }
+  table.list-table, table.list-table tbody, table.list-table tr, table.list-table td { display: block; width: auto; max-width: none; }
+  table.list-table tr { padding: 12px 14px; border-bottom: 1px solid var(--line-2); }
+  table.list-table tr:last-child { border-bottom: 0; }
+  table.list-table td { display: block; padding: 3px 0 !important; border: 0; text-align: right; white-space: normal; }
+  table.list-table td::after { content: ""; display: block; clear: both; }
+  table.list-table td::before { content: attr(data-label); float: left; margin-right: var(--s3); font-family: var(--sans); color: var(--muted); font-size: var(--fs-xs); font-weight: 500; line-height: 1.9; text-align: left; }
+  table.list-table td:first-child { display: block; padding-bottom: 6px !important; text-align: left; font-weight: 600; }
+  table.list-table td:first-child::before { display: none; }
+  table.list-table td .clip, table.list-table td .ellipsis { max-width: 62vw; }
+  table.list-table td.cell-clip { width: auto; }
+  table.list-table td .badge { margin-top: 0; }
+  .list-sort { display: flex; }
+}
+
 
 /* --- Layout utilities ----------------------------------------------------
    Last in the file so a utility beats the component it sits on. */
@@ -1664,3 +1740,13 @@ a.tab { text-decoration: none; }
 .on-dark { color: #cfd8e3; }
 .on-dark-2 { color: #9fb6d4; }
 .bar-dark { padding: var(--s2) var(--s3); background: #1f2731; }
+
+/* Anyone who has asked their system for less motion gets none. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

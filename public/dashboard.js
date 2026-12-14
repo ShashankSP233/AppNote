@@ -90,8 +90,8 @@ export function mountDashboard(ctx) {
     return `<div class="card"><header><h2>${esc(title)}</h2><span class="spacer"></span>
         <span class="muted">${items.length ? `${items.length} item${items.length === 1 ? '' : 's'}` : ''}</span></header>
       <div class="card-body tight">${items.length ? `
-        <table class="data"><thead><tr><th>Item</th><th>Subject</th><th>Needs</th><th class="right">Amount</th><th class="right">Waiting</th></tr></thead>
-        <tbody>${items.map((item) => `<tr class="clickable" data-href="${esc(item.href)}">
+        <table class="data list-table"><thead><tr><th>Item</th><th>Subject</th><th>Needs</th><th class="right">Amount</th><th class="right">Waiting</th></tr></thead>
+        <tbody>${items.map((item) => `<tr class="clickable" tabindex="0" data-href="${esc(item.href)}">
           <td class="nowrap"><span class="dash-kind">${esc(item.kind)}</span><div class="mono">${esc(item.no || '')}</div></td>
           <td>${esc(item.subject || '—')}${item.vendor ? `<div class="muted">${esc(item.vendor)}</div>` : ''}</td>
           <td>${esc(item.needs || '')}</td>
@@ -106,7 +106,7 @@ export function mountDashboard(ctx) {
     return `<div class="card"><header><h2>Where open notes are</h2><span class="spacer"></span>
         <span class="muted">${total} open</span></header>
       <div class="card-body tight">${pipeline.length ? `
-        <table class="data"><thead><tr><th>Stage</th><th class="right">Notes</th><th class="right">Value</th><th class="right">Oldest</th></tr></thead>
+        <table class="data fit"><thead><tr><th>Stage</th><th class="right">Notes</th><th class="right">Value</th><th class="right">Oldest</th></tr></thead>
         <tbody>${pipeline.map((g) => `<tr>
           <td>${esc(g.stage)}</td><td class="num">${g.count}</td><td class="num">${esc(compact(g.value))}</td>
           <td class="right nowrap">${age(g.oldest)}</td></tr>`).join('')}</tbody></table>`
@@ -122,8 +122,8 @@ export function mountDashboard(ctx) {
           return `<button type="button" class="chip dash-filter ${key === filter ? 'active' : ''}" data-filter="${key}" aria-pressed="${key === filter}">${esc(FILTERS[key].label)} <span class="chip-count">${count}</span></button>`;
         }).join('')}</div></header>
       <div class="card-body tight">${shown.length ? `
-        <table class="data"><thead><tr><th>Note</th><th>Subject</th><th>Project</th><th class="right">Value</th><th>Stage</th><th class="right">At stage</th><th>Prepared by</th></tr></thead>
-        <tbody>${shown.map((n) => `<tr class="clickable" data-href="#notes/${n.id}">
+        <table class="data list-table"><thead><tr><th>Note</th><th>Subject</th><th>Project</th><th class="right">Value</th><th>Stage</th><th class="right">At stage</th><th>Prepared by</th></tr></thead>
+        <tbody>${shown.map((n) => `<tr class="clickable" tabindex="0" data-href="#notes/${n.id}">
           <td class="mono nowrap">${esc(n.note_no || `Note #${n.id}`)}</td>
           <td>${esc(n.subject || '—')}${n.vendor ? `<div class="muted">${esc(n.vendor)}</div>` : ''}</td>
           <td>${esc(n.project_name || '—')}</td>
@@ -165,7 +165,15 @@ export function mountDashboard(ctx) {
 
       ${notesCard(data.notes)}`;
 
-    view().querySelectorAll('[data-href]').forEach((row) => row.addEventListener('click', () => go(row.dataset.href)));
+    // Phones show these tables as cards: each cell carries its column name.
+    view().querySelectorAll('table.list-table').forEach((table) => {
+      const labels = [...table.querySelectorAll('thead th')].map((th) => th.textContent.trim());
+      table.querySelectorAll('tbody tr').forEach((tr) => [...tr.cells].forEach((td, i) => { td.dataset.label = labels[i] || ''; }));
+    });
+    view().querySelectorAll('[data-href]').forEach((row) => {
+      row.addEventListener('click', () => go(row.dataset.href));
+      row.addEventListener('keydown', (event) => { if (event.key === 'Enter') go(row.dataset.href); });
+    });
     view().querySelectorAll('[data-filter]').forEach((button) => button.addEventListener('click', () => {
       filter = button.dataset.filter;
       draw();
