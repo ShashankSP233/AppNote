@@ -491,7 +491,7 @@ export function mountPayNotes(ctx) {
     if (!pending.length || !['pending_check', 'pending_verify', 'pending_approval'].includes(pn.status)) return false;
     const first = Math.min(...pending.map(groupOf));
     return pending.some((s) => groupOf(s) === first && types.includes(s.step_type)
-      && STAGE_ROLE[s.step_type] === state.user.role && (s.assignee_id == null || isMe(s.assignee_id)));
+      && STAGE_ROLE[s.step_type] === state.user.role && (s.assignee_id == null || isMe(s.assignee_id) || s.step_type === 'accounts'));
   };
 
   /** Which view of each Pay Note was last shown, so a refresh after a decision stays put. */
@@ -1113,7 +1113,8 @@ export function mountPayNotes(ctx) {
 
   /** The step open for the signed-in person, if any. */
   const myOpenStep = (pn) => pn.steps.find((step) => step.decision === 'pending'
-    && (isAdmin() || (STAGE_ROLE[step.step_type] === state.user.role && (step.assignee_id == null || isMe(step.assignee_id)))));
+    && (isAdmin() || (STAGE_ROLE[step.step_type] === state.user.role
+      && (step.assignee_id == null || isMe(step.assignee_id) || step.step_type === 'accounts'))));
 
   function pnDecisionCard(pn, preparerEdits, myTurn, accountsEdits, canPay, onDocument) {
     const step = myTurn ? myOpenStep(pn) : null;

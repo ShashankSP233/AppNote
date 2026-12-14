@@ -24,12 +24,21 @@ export function activeWorkflowStages(note) {
   return ACTIVE_STAGES_BY_STATUS[note?.status] || [];
 }
 
+/**
+ * True when this user may act on this step: it is their role's, and it is
+ * named to them or to nobody. Accounts is one desk: the Head of Accounts and
+ * the shared Accounts login act for each other, so any Accounts user may
+ * take an Accounts step, whoever it is named to.
+ */
+export function stepOpenTo(step, user) {
+  if (!step || !user || ROLE_BY_STAGE[step.step_type] !== user.role) return false;
+  return step.assignee_id == null || Number(step.assignee_id) === Number(user.id) || step.step_type === 'accounts';
+}
+
 export function userHasOpenWorkflowStep(note, user, stageTypes = activeWorkflowStages(note)) {
   if (user?.role === 'admin') return true;
-  const permittedStages = new Set(stageTypes.filter((type) => ROLE_BY_STAGE[type] === user?.role));
-  return (note?.steps || []).some((step) => permittedStages.has(step.step_type)
-    && step.decision === 'pending'
-    && (step.assignee_id == null || Number(step.assignee_id) === Number(user?.id)));
+  return (note?.steps || []).some((step) => stageTypes.includes(step.step_type)
+    && step.decision === 'pending' && stepOpenTo(step, user));
 }
 
 export function canEditNoteAtStage(note, user) {

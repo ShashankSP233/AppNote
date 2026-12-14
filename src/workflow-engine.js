@@ -7,7 +7,7 @@
 
 import { one, many, query, tx } from './db.js';
 import { httpError } from './middleware.js';
-import { activeWorkflowStages, userHasOpenWorkflowStep } from './workflow-permissions.js';
+import { activeWorkflowStages, userHasOpenWorkflowStep, stepOpenTo } from './workflow-permissions.js';
 
 export const STAGE_ORDER = [
   { type: 'check', status: 'pending_check', role: 'checker', label: 'Checking', group: 1 },
@@ -169,7 +169,7 @@ export function createWorkflow({ docTable, fk, stepsTable, commentTable = null, 
     const pending = doc.steps.filter((s) => s.step_type === stage.type && s.decision === 'pending');
     const step = pending.find((s) => Number(s.assignee_id) === Number(user.id))
       || pending.find((s) => s.assignee_id == null)
-      || (user.role === 'admin' ? pending[0] : null);
+      || (user.role === 'admin' || stepOpenTo(pending[0], user) ? pending[0] : null);
     if (!step) throw httpError(403, 'There is no decision pending for you at this stage.');
     return { stage, step };
   }

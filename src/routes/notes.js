@@ -5,7 +5,7 @@ import { wrap, httpError, requireAuth, audit, storedPath } from '../middleware.j
 import { loadNote, listNotes, allocateNoteNumber, assessAccountsReadiness } from '../notes-repo.js';
 import { round2, num } from '../domain.js';
 import { CRITERION_CATEGORIES } from '../comparison.js';
-import { assertNoteEditable, activeWorkflowStages, userHasOpenWorkflowStep } from '../workflow-permissions.js';
+import { assertNoteEditable, activeWorkflowStages, userHasOpenWorkflowStep, stepOpenTo } from '../workflow-permissions.js';
 import { auditChange, auditListChange } from '../audit-changes.js';
 import { listPaymentNotes } from '../paynotes-repo.js';
 
@@ -836,7 +836,7 @@ router.post('/:id/decision', wrap(async (req, res) => {
   const stage = STAGE_ORDER.find((candidate) => openStages.includes(candidate.type)
     && (req.user.role === 'admin' || candidate.role === req.user.role)
     && note.steps.some((step) => step.step_type === candidate.type && step.decision === 'pending'
-      && (step.assignee_id == null || Number(step.assignee_id) === Number(req.user.id))));
+      && (step.assignee_id == null || Number(step.assignee_id) === Number(req.user.id) || stepOpenTo(step, req.user))));
   const resolvedStage = stage || (openStages.includes('approve') && ['admin', 'approver'].includes(req.user.role)
     && note.steps.some((step) => step.step_type === 'approve' && step.decision === 'pending'
       && (step.assignee_id == null || Number(step.assignee_id) === Number(req.user.id))) ? stageFor('approve') : null);
@@ -855,7 +855,7 @@ router.post('/:id/decision', wrap(async (req, res) => {
   const pending = note.steps.filter((s) => s.step_type === activeStage.type && s.decision === 'pending');
   const mine = pending.find((s) => s.assignee_id === req.user.id)
     || pending.find((s) => s.assignee_id === null)
-    || (stage.type === 'accounts' && req.user.role === 'accounts' ? pending[0] : null);
+    || (activeStage.type === 'accounts' && req.user.role === 'accounts' ? pending[0] : null);
 
   if (!mine) {
     throw httpError(403, 'There is no decision pending for you at this stage.');
