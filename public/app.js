@@ -282,6 +282,12 @@ const ICONS = {
   doc: '<path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM14 3v5h5"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',
   check: '<path d="m5 12 4.5 4.5L19 7"/>',
+  download: '<path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"/>',
+  chevron: '<path d="m7 10 5 5 5-5"/>',
+  flag: '<path d="M5 21V4m0 0h11l-2 4 2 4H5"/>',
+  upload: '<path d="M12 16V5m-4.5 4.5L12 5l4.5 4.5M5 19h14"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  archive: '<path d="M4 7h16v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM3 4h18v3H3zM10 11h4"/>',
 };
 const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 
@@ -310,6 +316,134 @@ function pageHeader({ back, title, status = '', subtitle = '', meta = [], action
 /** A label and its value, for screens that only show what was entered. */
 const readField = (label, value, { html = false } = {}) =>
   `<div class="read-field"><dt>${esc(label)}</dt><dd>${html ? value : esc(value ?? '—') || '—'}</dd></div>`;
+
+/**
+ * A short "ⓘ" that opens a longer explanation on hover, focus or tap, so
+ * help text does not sit as a paragraph on every screen. side: 'end' opens
+ * leftwards (for headers), 'start' rightwards (for labels).
+ */
+const info = (text, { label = 'More about this', side = 'end' } = {}) => `<span class="info ${side}">
+  <button class="info-btn" type="button" aria-label="${esc(label)}">i</button>
+  <span class="info-pop" role="tooltip">${esc(text)}</span></span>`;
+
+document.addEventListener('click', (event) => {
+  const button = event.target.closest('.info-btn');
+  document.querySelectorAll('.info.open').forEach((tip) => { if (tip !== button?.parentElement) tip.classList.remove('open'); });
+  if (button) button.parentElement.classList.toggle('open');
+});
+
+/**
+ * A button that opens a short list of actions. items: [{ id, label, icon }].
+ * Wired once for the whole app through data-dropdown.
+ */
+const dropdown = (label, items, { iconName = 'chevron', primary = false } = {}) => `<div class="dropdown">
+  <button class="btn ${primary ? 'primary' : ''}" type="button" data-dropdown aria-haspopup="true" aria-expanded="false">${esc(label)}<span class="btn-caret">${icon(iconName)}</span></button>
+  <div class="menu dropdown-menu" role="menu" hidden>
+    ${items.map((item) => `<button class="menu-item" type="button" role="menuitem" id="${item.id}">${item.icon ? icon(item.icon) : ''}${esc(item.label)}</button>`).join('')}
+  </div></div>`;
+
+const closeDropdowns = (except) => document.querySelectorAll('.dropdown-menu:not([hidden])').forEach((menu) => {
+  if (menu === except) return;
+  menu.hidden = true;
+  menu.previousElementSibling?.setAttribute('aria-expanded', 'false');
+});
+document.addEventListener('click', (event) => {
+  const trigger = event.target.closest('[data-dropdown]');
+  if (!trigger) { closeDropdowns(); return; }
+  const menu = trigger.nextElementSibling;
+  closeDropdowns(menu);
+  menu.hidden = !menu.hidden;
+  trigger.setAttribute('aria-expanded', String(!menu.hidden));
+  if (!menu.hidden) menu.querySelector('.menu-item')?.focus();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  const open = document.querySelector('.dropdown-menu:not([hidden])');
+  if (open) { closeDropdowns(); open.previousElementSibling?.focus(); }
+  document.querySelectorAll('.info.open').forEach((tip) => tip.classList.remove('open'));
+});
+
+/**
+ * A panel that slides in from the right, over a dimmed page. Returns a
+ * close function. Esc, the backdrop and the close button all close it.
+ */
+let closeDrawer = null;
+function openDrawer(title, html, { onClose } = {}) {
+  closeDrawer?.(false);
+  const layer = document.createElement('div');
+  layer.id = 'drawer';
+  layer.className = 'drawer-layer';
+  layer.innerHTML = `<div class="drawer-backdrop" data-drawer-close></div>
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+      <header><h2 id="drawer-title">${esc(title)}</h2>
+        <button class="btn ghost icon-btn" type="button" data-drawer-close aria-label="Close">${icon('close')}</button></header>
+      <div class="drawer-body">${html}</div>
+    </aside>`;
+  document.body.append(layer);
+  const opener = document.activeElement;
+  const close = (refocus = true) => {
+    document.removeEventListener('keydown', onKey);
+    layer.remove();
+    closeDrawer = null;
+    if (refocus) opener?.focus?.();
+    onClose?.();
+  };
+  closeDrawer = close;
+  const onKey = (event) => { if (event.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  layer.querySelectorAll('[data-drawer-close]').forEach((node) => node.addEventListener('click', () => close()));
+  layer.querySelector('.drawer [data-drawer-close]').focus();
+  return { close, root: layer };
+}
+
+/**
+ * On a screen that cannot be changed, a locked field reads as plain text:
+ * a box cuts a long value short and looks like something to fill in. The
+ * field stays in the page, hidden, so code that reads it still can.
+ */
+function plainReadOnly(root) {
+  root.querySelectorAll('table.data td :is(input, select, textarea):disabled, form[inert] :is(input, select, textarea), .is-readonly :is(input, select, textarea):disabled')
+    .forEach((field) => {
+      if (['checkbox', 'radio', 'hidden', 'file'].includes(field.type) || field.hidden) return;
+      let text = field.tagName === 'SELECT' ? (field.selectedOptions[0]?.textContent || '') : field.value;
+      if (!text && field.classList.contains('auto-field')) text = field.placeholder.replace(/\s*auto$/, '');
+      if (text && field.type === 'date') text = fmtDate(text);
+      const span = document.createElement('span');
+      span.className = `ro-text${field.tagName === 'TEXTAREA' ? ' multiline' : ''}`;
+      span.textContent = String(text).trim() ? text : '—';
+      if (['number', 'date'].includes(field.type)) span.classList.add('nowrap');
+      field.hidden = true;
+      field.after(span);
+    });
+}
+
+/**
+ * A place to drop files, which also opens the file picker on click or
+ * Enter. onFiles gets a FileList.
+ */
+const dropZone = ({ id, title = 'Drop files here, or click to choose', hint = '', accept = '', multiple = true }) => `
+  <div class="dropzone" id="${id}" role="button" tabindex="0">
+    <span class="dropzone-icon">${icon('upload')}</span>
+    <b>${esc(title)}</b>${hint ? `<span>${esc(hint)}</span>` : ''}
+    <input type="file" ${multiple ? 'multiple' : ''} ${accept ? `accept="${esc(accept)}"` : ''} hidden>
+  </div>`;
+
+function wireDropZone(zone, onFiles) {
+  if (!zone) return;
+  const input = zone.querySelector('input[type=file]');
+  zone.addEventListener('click', (event) => { if (event.target !== input) input.click(); });
+  zone.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); input.click(); }
+  });
+  input.addEventListener('change', () => { if (input.files.length) onFiles(input.files); input.value = ''; });
+  zone.addEventListener('dragover', (event) => { event.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', (event) => {
+    event.preventDefault();
+    zone.classList.remove('over');
+    if (event.dataTransfer.files.length) onFiles(event.dataTransfer.files);
+  });
+}
 
 /**
  * The app's own "are you sure?", in place of the browser's. Resolves true or
@@ -373,6 +507,7 @@ async function route() {
   const [section, id, sub] = hash.split('/');
   markSection(section);
   closeUserMenu();
+  closeDrawer?.(false);
   // Only a document view widens the page.
   view().classList.remove('doc-wide');
   document.body.classList.remove('doc-expanded');
@@ -754,6 +889,8 @@ async function renderNote(id, tab) {
 
   const unconfirmed = note.quotations.filter((q) => q.extraction_status === 'extracted').length;
   const unverifiedTax = note.items.filter((i) => !i.tax_verified).length;
+  const checks = noteChecks(note);
+  const checksOn = (key) => checks.filter((c) => c.tab === key).length;
 
   const tabs = [
     { key: 'document', label: 'Document' },
@@ -765,53 +902,110 @@ async function renderNote(id, tab) {
     { key: 'schedule', label: 'Payment schedule', count: note.milestones.length },
     { key: 'workflow', label: 'Workflow' },
   ];
+  const blockingCount = checks.filter((c) => c.blocking).length;
+  const isEditing = editing(note);
 
   view().innerHTML = `
     ${pageHeader({
       back: { href: '#notes', label: 'Approval notes' },
       title: note.note_no || `Note #${note.id}`,
-      status: statusBadge(note.status, note.edit_request_pending),
+      status: `${statusBadge(note.status, note.edit_request_pending)}${isEditing ? statusChip('Editing', 'pending') : ''}`,
       subtitle: note.subject || '',
       meta: [
         note.project_name ? esc(note.project_name) : '',
+        note.selected_quotation?.vendor_name ? `<b>${esc(note.selected_quotation.vendor_name)}</b>` : '',
+        note.totals?.grandTotal ? `₹${money(note.totals.grandTotal, 0)}` : '',
         note.note_date ? esc(fmtDate(note.note_date)) : '',
         note.preparer_name ? `Prepared by ${esc(note.preparer_name)}` : '',
         offerChip(note),
       ],
       actions: `
-        ${editable(note) ? `<button class="btn ${editing(note) ? 'primary' : ''}" id="edit-note-toggle">${editing(note) ? 'Done editing' : 'Edit'}</button>` : ''}
-        ${['approved', 'pending_closure', 'closed'].includes(note.status) ? '<button class="btn primary" id="open-pay-notes">Pay Notes</button>' : ''}
-        <button class="btn" id="download-pdf">Download PDF</button>
-        <button class="btn" id="download-package">Download .zip</button>`,
+        ${checks.length ? `<button class="btn checks-btn ${blockingCount ? 'has-blocking' : ''}" type="button" id="open-checks"
+          title="Points noticed while preparing this note">${icon('flag')}${checks.length} check${checks.length === 1 ? '' : 's'}</button>` : ''}
+        ${dropdown('Download', [
+          { id: 'download-pdf', label: 'Approval note (PDF)', icon: 'doc' },
+          { id: 'download-package', label: 'Note with every annexure (.zip)', icon: 'archive' },
+        ])}
+        ${editable(note) && !isEditing ? '<button class="btn primary" id="edit-note-toggle">Edit</button>' : ''}
+        ${['approved', 'pending_closure', 'closed'].includes(note.status) ? '<button class="btn primary" id="open-pay-notes">Pay Notes</button>' : ''}`,
     })}
 
-    ${readinessBanner(note)}
+    ${readinessBanner(note, checks)}
 
-    <div class="tabs">${tabs.map((t) => `
-      <button class="tab ${state.tab === t.key ? 'active' : ''}" data-tab="${t.key}">
-        ${esc(t.label)}${t.count !== undefined ? `<span class="count">${t.count}</span>` : ''}${t.alert ? '<span class="dot"></span>' : ''}
-      </button>`).join('')}</div>
+    <div class="tabs" role="tablist">${tabs.map((t) => {
+      const count = checksOn(t.key);
+      const dot = t.alert || count;
+      return `
+      <button class="tab ${state.tab === t.key ? 'active' : ''}" role="tab" aria-selected="${state.tab === t.key}" data-tab="${t.key}"
+        ${count ? `title="${count} check${count === 1 ? '' : 's'} on this tab"` : ''}>
+        ${esc(t.label)}${t.count !== undefined ? `<span class="count">${t.count}</span>` : ''}${dot ? '<span class="dot" aria-hidden="true"></span>' : ''}
+      </button>`;
+    }).join('')}</div>
 
     <div id="tab-body"></div>`;
 
   view().querySelectorAll('[data-tab]').forEach((button) => {
-    button.addEventListener('click', () => go(`#notes/${note.id}/${button.dataset.tab}`));
+    button.addEventListener('click', async () => {
+      if (!await leaveTabOk()) return;
+      go(`#notes/${note.id}/${button.dataset.tab}`);
+    });
   });
+  el('open-checks')?.addEventListener('click', () => openChecks(note, checks));
   el('open-pay-notes')?.addEventListener('click', () => go(`#paynotes/${note.id}`));
-  el('download-pdf').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/notes/${note.id}/document`, `Approval-Note-${note.id}.pdf`));
-  el('download-package').addEventListener('click', (event) => downloadFile(event.currentTarget, `/api/notes/${note.id}/package`, `Approval-Note-${note.id}.zip`));
+  const downloadButton = view().querySelector('[data-dropdown]');
+  el('download-pdf').addEventListener('click', () => downloadFile(downloadButton, `/api/notes/${note.id}/document`, `Approval-Note-${note.id}.pdf`));
+  el('download-package').addEventListener('click', () => downloadFile(downloadButton, `/api/notes/${note.id}/package`, `Approval-Note-${note.id}.zip`));
   el('edit-note-toggle')?.addEventListener('click', async () => {
-    state.editModeNoteId = editing(note) ? null : note.id;
+    state.editModeNoteId = note.id;
     // There is nothing to edit on the preview, so editing starts on Details.
-    if (state.tab === 'document') { go(`#notes/${note.id}/details`); return; }
+    if (['document', 'workflow'].includes(state.tab)) { go(`#notes/${note.id}/details`); return; }
     await renderNote(note.id, state.tab);
   });
 
   renderTab();
 }
 
-function readinessBanner(note) {
-  const { blocking, advisory } = note.readiness;
+/** Which tab a readiness point belongs to, so it can link there. */
+function checkTab(text, note) {
+  if (note.comparison.flags.some((flag) => flag.message === text)) return 'compare';
+  if (note.deductions.warnings.includes(text)) return 'accounts';
+  if ((note.schedule.warnings || []).includes(text) || /payment schedule/i.test(text)) return 'schedule';
+  if (/vendor has been selected|selecting the vendor/i.test(text)) return 'compare';
+  if (/quotation|extraction|machine-read|copy is attached/i.test(text)) return 'quotations';
+  if (/priced schedule/i.test(text)) return 'items';
+  return 'details';
+}
+
+/** Everything readiness found, blocking first, each tied to its tab. */
+const noteChecks = (note) => [
+  ...note.readiness.blocking.map((text) => ({ text, blocking: true, tab: checkTab(text, note) })),
+  ...note.readiness.advisory.map((text) => ({ text, blocking: false, tab: checkTab(text, note) })),
+];
+
+const CHECK_TABS = [['details', 'Details'], ['quotations', 'Quotations'], ['compare', 'Comparison'], ['items', 'Priced schedule'],
+  ['accounts', 'Accounts'], ['schedule', 'Payment schedule']];
+
+/** The checks, grouped by tab in the side panel. */
+function openChecks(note, checks = noteChecks(note), onlyTab = null) {
+  const blocking = checks.filter((c) => c.blocking).length;
+  const groups = CHECK_TABS
+    .map(([key, label]) => ({ key, label, items: checks.filter((c) => c.tab === key) }))
+    .filter((group) => group.items.length && (!onlyTab || group.key === onlyTab));
+  openDrawer(onlyTab ? `Checks on ${CHECK_TABS.find(([key]) => key === onlyTab)?.[1]}` : `${checks.length} check${checks.length === 1 ? '' : 's'}`, `
+    <p class="drawer-lead">${blocking
+      ? `${blocking} of these must be dealt with before the note can be submitted.`
+      : 'Points noticed while the note was prepared. None of them stops it being submitted, but reviewers will see the same list.'}</p>
+    ${groups.map((group) => `<section class="check-group">
+      <header><h3>${esc(group.label)}</h3><span class="count">${group.items.length}</span><span class="spacer"></span>
+        ${state.tab === group.key ? '<span class="muted text-xs">This tab</span>'
+          : `<a class="link-btn" href="#notes/${note.id}/${group.key}" data-drawer-close>Open the tab →</a>`}</header>
+      <ul>${group.items.map((c) => `<li class="check-item ${c.blocking ? 'blocking' : ''}">
+        ${c.blocking ? '<span class="check-must">Must fix</span>' : ''}${esc(c.text)}</li>`).join('')}</ul>
+    </section>`).join('')}`);
+}
+
+/** Only what needs doing now stays above the tabs; the rest is behind the checks button. */
+function readinessBanner(note, checks) {
   let html = '';
 
   if (note.edit_request_pending) {
@@ -820,24 +1014,49 @@ function readinessBanner(note) {
       <p class="muted">Requested by ${esc(note.edit_request.requested_by_name)} (${esc(note.edit_request.requested_by_role)}) on ${fmtDateTime(note.edit_request.requested_at)}. Update the note, then resubmit it for every approval stage.</p></div>`;
   }
 
+  const blocking = checks.filter((c) => c.blocking);
   if (blocking.length) {
-    html += `<div class="notice warn"><strong>This note cannot be submitted yet</strong>
-      <ul>${blocking.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></div>`;
-  } else if (note.status === 'draft') {
-    html += `<div class="notice good"><strong>Ready to submit</strong>
-      Everything required is in place.</div>`;
-  }
-
-  if (advisory.length && state.tab === 'document') {
-    // Kept to one line above the preview: reviewers can still open the list.
-    html += `<details class="notice amber advisory-fold"><summary><strong>${advisory.length} point${advisory.length === 1 ? '' : 's'} flagged while preparing</strong> — show</summary>
-      <ul>${advisory.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></details>`;
-  } else if (advisory.length) {
-    html += `<div class="notice amber"><strong>Worth a look before you send it</strong>
-      <ul>${advisory.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></div>`;
+    html += `<div class="notice warn checks-banner"><strong>Before this note can be submitted</strong>
+      <ul>${blocking.map((c) => `<li>${esc(c.text)}${state.tab === c.tab ? ''
+        : ` <a class="link-btn" href="#notes/${note.id}/${c.tab}">${esc(CHECK_TABS.find(([key]) => key === c.tab)?.[1] || '')} →</a>`}</li>`).join('')}</ul></div>`;
+  } else if (note.status === 'draft' && editable(note)) {
+    html += `<div class="notice good row-notice"><span><strong>Ready to submit.</strong> Everything required is in place.</span>
+      ${state.tab === 'workflow' ? '' : `<a class="link-btn" href="#notes/${note.id}/workflow">Submit it from Workflow →</a>`}</div>`;
   }
 
   return html;
+}
+
+/** A one-line pointer to the checks for one tab, in place of a list on the tab. */
+function tabChecksNote(note, key) {
+  const count = noteChecks(note).filter((c) => c.tab === key).length;
+  if (!count) return '';
+  return `<div class="notice amber row-notice"><span>${count} point${count === 1 ? '' : 's'} on this tab for the reviewer to know about.</span>
+    <button class="link-btn" type="button" data-tab-checks="${key}">Show them</button></div>`;
+}
+
+/**
+ * While editing, the save for the tab and the way out sit in one bar at the
+ * bottom of the screen.
+ */
+const editBar = (save = '') => `<div class="edit-bar" role="region" aria-label="Editing">
+  <span class="edit-bar-state"><span class="edit-dot" aria-hidden="true"></span><b>Editing</b>
+    <span class="muted" data-dirty-text>No unsaved changes</span></span>
+  <span class="spacer"></span>
+  <button class="btn" type="button" data-edit-done>Done editing</button>
+  ${save}
+</div>`;
+
+/** True when it is fine to leave the tab: nothing typed, or the person agrees to drop it. */
+async function leaveTabOk() {
+  if (!state.tabDirty) return true;
+  const leave = await confirmDialog({
+    title: 'Discard unsaved changes?',
+    body: 'What you changed on this tab has not been saved.',
+    confirmLabel: 'Discard changes', cancelLabel: 'Keep editing', danger: true,
+  });
+  if (leave) state.tabDirty = false;
+  return leave;
 }
 
 function renderTab() {
@@ -857,8 +1076,34 @@ function renderTab() {
 
   view().classList.remove('doc-wide');
   document.body.classList.remove('doc-expanded');
-  body.innerHTML = (renderers[state.tab] || detailsTab)(note);
+  state.tabDirty = false;
+  const html = (renderers[state.tab] || detailsTab)(note);
+  const needsBar = editing(note) && state.tab !== 'document' && !html.includes('class="edit-bar"');
+  body.innerHTML = html + (needsBar ? editBar() : '');
+  // The bar sticks to the bottom of the screen, so it must come last.
+  const bar = body.querySelector(':scope > .edit-bar');
+  if (bar) body.append(bar);
   (WIRE[state.tab] || (() => {}))(note);
+  if (!editing(note)) plainReadOnly(body);
+
+  if (editing(note)) {
+    const markDirty = (event) => {
+      if (event.target.closest('.edit-bar, .dropzone') || event.target.type === 'file') return;
+      state.tabDirty = true;
+      const text = body.querySelector('[data-dirty-text]');
+      if (text) { text.textContent = 'Unsaved changes'; text.classList.add('dirty'); }
+    };
+    body.addEventListener('input', markDirty);
+    body.addEventListener('change', markDirty);
+  }
+  body.querySelector('[data-edit-done]')?.addEventListener('click', async () => {
+    if (!await leaveTabOk()) return;
+    state.editModeNoteId = null;
+    await renderNote(note.id, state.tab);
+  });
+  body.querySelectorAll('[data-tab-checks]').forEach((button) => {
+    button.addEventListener('click', () => openChecks(note, noteChecks(note), button.dataset.tabChecks));
+  });
 }
 
 const WIRE = {};
@@ -1084,93 +1329,144 @@ const stepState = (decision, current, editsPending = false) => (decision === 'ap
 
 // --- Details ---------------------------------------------------------------
 
+const LD_BASIS_LABEL = { per_week: 'Per week (or part week) of delay', per_day: 'Per day of delay', flat: 'Once, if late at all' };
+
+/** The terms as they read on the note, for the read-only view. */
+function detailsRead(note) {
+  const ld = note.ld_applicable
+    ? `<dl class="read-grid">
+        ${readField('Days after activation', note.ld_days_after_activation ?? '—')}
+        ${readField('LD percentage', note.ld_percentage != null ? `${note.ld_percentage}%` : '—')}
+        ${readField('Charged', LD_BASIS_LABEL[note.ld_basis || 'per_week'])}
+        ${readField('Maximum LD', note.ld_max_percentage != null ? `${note.ld_max_percentage}%` : 'No cap')}
+      </dl>`
+    : '<p class="muted m-0">Liquidated damages do not apply to this note.</p>';
+  return `
+    <section class="form-section">
+      <dl class="read-grid">
+        ${readField('Approval note number', note.note_no)}
+        ${readField('Note date', note.note_date ? fmtDate(note.note_date) : '—')}
+        ${readField('Project', note.project_name)}
+        ${readField('Status label', note.status_label)}
+      </dl>
+      <dl class="m-0">
+        ${readField('Subject', note.subject)}
+        ${readField('Item description', note.item_description)}
+      </dl>
+    </section>
+    <section class="form-section">
+      <h3>Terms printed on the front page</h3>
+      <dl class="read-grid">
+        ${readField('Mode of payment', note.mode_of_payment || 'NEFT/RTGS')}
+        ${readField('Transport charges', note.transport_charges)}
+      </dl>
+      <dl class="m-0">
+        ${readField('Payment terms', note.payment_terms)}
+        ${readField('Delivery / dispatch', note.delivery_terms)}
+      </dl>
+    </section>
+    <section class="form-section">
+      <h3>Liquidated damages (LD)</h3>
+      ${ld}
+    </section>`;
+}
+
+function detailsForm(note) {
+  return `
+    <form id="details-form">
+      <section class="form-section">
+        <div class="field-row">
+          <div class="field"><label for="note-number">Approval note number ${info('Use the number approved for this note. It can be changed while the note is editable.', { side: 'start' })}</label>
+            <input id="note-number" name="note_no" value="${esc(note.note_no || '')}" required maxlength="160" autocomplete="off"></div>
+          <div class="field"><span>Note date</span>
+            <input type="date" name="note_date" value="${esc((note.note_date || '').slice(0, 10))}"></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><span>Project</span>
+            ${note.requisition_source === 'reqflow'
+              ? `<input value="${esc(note.project_name || 'Project from Reqflow')}" disabled title="Comes from the Reqflow requisition">`
+              : `<select name="project_id">${state.projects.map((p) => `<option value="${p.id}" ${p.id === note.project_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`}</div>
+          <div class="field"><span>Status label</span>
+            <select name="status_label">
+              ${['Live', 'Active', 'Closed'].map((s) => `<option ${note.status_label === s ? 'selected' : ''}>${s}</option>`).join('')}
+            </select></div>
+        </div>
+        <div class="field"><span>Subject</span>
+          <textarea name="subject" rows="2">${esc(note.subject)}</textarea></div>
+        <div class="field"><span>Item description</span>
+          <textarea name="item_description" rows="3">${esc(note.item_description || '')}</textarea></div>
+      </section>
+      <section class="form-section">
+        <h3>Terms printed on the front page</h3>
+        <div class="field-row">
+          <div class="field"><span>Mode of payment</span>
+            <input name="mode_of_payment" value="${esc(note.mode_of_payment || 'NEFT/RTGS')}"></div>
+          <div class="field"><span>Transport charges</span>
+            <input name="transport_charges" value="${esc(note.transport_charges || '')}" placeholder="Extra (at actuals)"></div>
+        </div>
+        <div class="field"><span>Payment terms</span>
+          <input name="payment_terms" value="${esc(note.payment_terms || '')}" placeholder="50% advance along with PO and balance 50% against proforma invoice"></div>
+        <div class="field"><span>Delivery / dispatch</span>
+          <input name="delivery_terms" value="${esc(note.delivery_terms || '')}" placeholder="Within 10 days from receipt of payment"></div>
+      </section>
+      <section class="form-section">
+        <h3>Liquidated damages (LD)</h3>
+        <div class="field-row">
+          <div class="field"><label for="ld-applicable">Does LD apply?</label>
+            <select id="ld-applicable" name="ld_applicable">
+              <option value="false" ${!note.ld_applicable ? 'selected' : ''}>No</option>
+              <option value="true" ${note.ld_applicable ? 'selected' : ''}>Yes</option>
+            </select></div>
+          <div class="field"><label for="ld-days">Days after activation</label>
+            <input id="ld-days" name="ld_days_after_activation" type="number" min="0" step="1" value="${esc(note.ld_days_after_activation ?? '')}" placeholder="If applicable"></div>
+          <div class="field"><label for="ld-percentage">LD percentage (%)</label>
+            <input id="ld-percentage" name="ld_percentage" type="number" min="0" step="0.01" value="${esc(note.ld_percentage ?? '')}" placeholder="If applicable"></div>
+        </div>
+        <div class="field-row">
+          <div class="field"><label for="ld-basis">LD % is charged</label>
+            <select id="ld-basis" name="ld_basis">
+              ${Object.entries(LD_BASIS_LABEL).map(([value, label]) => `<option value="${value}" ${(note.ld_basis || 'per_week') === value ? 'selected' : ''}>${label}</option>`).join('')}
+            </select></div>
+          <div class="field"><label for="ld-max">Maximum LD (%)</label>
+            <input id="ld-max" name="ld_max_percentage" type="number" min="0" step="0.01" value="${esc(note.ld_max_percentage ?? '')}" placeholder="No cap"></div>
+        </div>
+      </section>
+    </form>`;
+}
+
 function detailsTab(note) {
   const locked = !editing(note);
   const t = note.totals;
+  const hasRequisition = note.requisition_id || (note.requisition_source === 'reqflow' && note.requisition_source_id);
 
   return `
   <div class="grid-side">
     <div>
       <div class="card">
-        <header><h2>Note details</h2>${locked ? '<span class="spacer"></span><span class="muted">Read only at this stage</span>' : ''}</header>
-        <div class="card-body">
-          <form id="details-form" ${locked ? 'inert' : ''}>
-            <div class="field"><label for="note-number">Approval note number</label>
-              <input id="note-number" name="note_no" value="${esc(note.note_no || '')}" required maxlength="160" autocomplete="off">
-              <small>Use the number approved for this note. It can be changed while the note is editable.</small>
-            </div>
-            <div class="field"><span>Subject</span>
-              <textarea name="subject">${esc(note.subject)}</textarea></div>
-            <div class="field"><span>Item description</span>
-              <textarea name="item_description">${esc(note.item_description || '')}</textarea></div>
-            <div class="field-row">
-              <div class="field"><span>Project</span>
-                ${note.requisition_source === 'reqflow'
-                  ? `<input value="${esc(note.project_name || 'Project from Reqflow')}" disabled>`
-                  : `<select name="project_id">${state.projects.map((p) => `<option value="${p.id}" ${p.id === note.project_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`}</div>
-              <div class="field"><span>Note date</span>
-                <input type="date" name="note_date" value="${esc((note.note_date || '').slice(0, 10))}"></div>
-              <div class="field"><span>Status label</span>
-                <select name="status_label">
-                  ${['Live', 'Active', 'Closed'].map((s) => `<option ${note.status_label === s ? 'selected' : ''}>${s}</option>`).join('')}
-                </select></div>
-            </div>
-            <h4 class="mt-4">Terms printed on the front page</h4>
-            <div class="field-row">
-              <div class="field"><span>Mode of payment</span>
-                <input name="mode_of_payment" value="${esc(note.mode_of_payment || 'NEFT/RTGS')}"></div>
-              <div class="field"><span>Transport charges</span>
-                <input name="transport_charges" value="${esc(note.transport_charges || '')}" placeholder="Extra (at actuals)"></div>
-            </div>
-            <div class="field"><span>Payment terms</span>
-              <input name="payment_terms" value="${esc(note.payment_terms || '')}" placeholder="50% advance along with PO and balance 50% against proforma invoice"></div>
-            <div class="field"><span>Delivery / dispatch</span>
-              <input name="delivery_terms" value="${esc(note.delivery_terms || '')}" placeholder="Within 10 days from receipt of payment"></div>
-            <h4 class="mt-4">Liquidated damages (LD)</h4>
-            <div class="field-row">
-              <div class="field"><label for="ld-applicable">Does LD apply?</label>
-                <select id="ld-applicable" name="ld_applicable">
-                  <option value="false" ${!note.ld_applicable ? 'selected' : ''}>No</option>
-                  <option value="true" ${note.ld_applicable ? 'selected' : ''}>Yes</option>
-                </select></div>
-              <div class="field"><label for="ld-days">Days after activation</label>
-                <input id="ld-days" name="ld_days_after_activation" type="number" min="0" step="1" value="${esc(note.ld_days_after_activation ?? '')}" placeholder="If applicable"></div>
-              <div class="field"><label for="ld-percentage">LD percentage (%)</label>
-                <input id="ld-percentage" name="ld_percentage" type="number" min="0" step="0.01" value="${esc(note.ld_percentage ?? '')}" placeholder="If applicable"></div>
-              <div class="field"><label for="ld-basis">LD % is charged</label>
-                <select id="ld-basis" name="ld_basis">
-                  <option value="per_week" ${(note.ld_basis || 'per_week') === 'per_week' ? 'selected' : ''}>Per week (or part week) of delay</option>
-                  <option value="per_day" ${note.ld_basis === 'per_day' ? 'selected' : ''}>Per day of delay</option>
-                  <option value="flat" ${note.ld_basis === 'flat' ? 'selected' : ''}>Once, if late at all</option>
-                </select></div>
-              <div class="field"><label for="ld-max">Maximum LD (%)</label>
-                <input id="ld-max" name="ld_max_percentage" type="number" min="0" step="0.01" value="${esc(note.ld_max_percentage ?? '')}" placeholder="No cap"></div>
-            </div>
-            ${locked ? '' : '<button class="btn primary" type="submit">Save</button>'}
-          </form>
-        </div>
+        <header><h2>Note details</h2>${locked && editable(note) ? '<span class="spacer"></span><span class="muted text-sm">Choose Edit to change these</span>' : ''}</header>
+        <div class="card-body">${locked ? detailsRead(note) : detailsForm(note)}</div>
       </div>
 
       <div class="card">
-        <header><h3>Requisition — Annexure A</h3></header>
+        <header><h3>Requisition</h3><span class="badge draft">Annexure A</span></header>
         <div class="card-body">
-          ${note.requisition_id || (note.requisition_source === 'reqflow' && note.requisition_source_id) ? `
+          ${hasRequisition ? `
             ${note.requisition_source_unavailable ? '<div class="notice warn">Reqflow is unavailable. Requisition details could not be loaded.</div>' : ''}
-            <div class="field-row">
-              <div><span class="muted">${note.requisition_source === 'reqflow' ? 'Reqflow number' : 'Number'}</span><br>${esc(note.requisition_no || '—')}</div>
-              <div><span class="muted">Raised on</span><br>${fmtDate(note.requisition_raised_on)}</div>
-              <div><span class="muted">Raised by</span><br>${esc(note.requisition_raised_by || '—')}</div>
-              <div><span class="muted">Vessel</span><br>${esc(note.requisition_vessel || '—')}</div>
-            </div>
-            <p class="mt-2">${esc(note.requisition_purpose || '')}</p>
-            ${note.requisition_items.length ? `<table class="data"><thead><tr>
-              <th>#</th><th>Description</th><th>Specification</th><th class="right">Qty</th><th>Unit</th>
+            <dl class="read-grid">
+              ${readField(note.requisition_source === 'reqflow' ? 'Reqflow number' : 'Number', note.requisition_no)}
+              ${readField('Raised on', note.requisition_raised_on ? fmtDate(note.requisition_raised_on) : '—')}
+              ${readField('Raised by', note.requisition_raised_by)}
+              ${readField('Vessel', note.requisition_vessel)}
+            </dl>
+            ${note.requisition_purpose ? `<dl class="m-0">${readField('Purpose', note.requisition_purpose)}</dl>` : ''}
+            ${note.requisition_items.length ? `<table class="data mt-2"><thead><tr>
+              <th class="shrink">#</th><th>Description</th><th>Specification</th><th class="right">Qty</th><th>Unit</th>
             </tr></thead><tbody>${note.requisition_items.map((item) => `<tr>
               <td>${item.line_no}</td><td>${esc(item.description)}</td>
               <td class="muted">${esc(item.specification || item.part_no || '—')}</td>
               <td class="num">${qty(item.quantity)}</td><td>${esc(item.unit || '')}</td>
-            </tr>`).join('')}</tbody></table>` : '<p class="muted">No lines on the requisition.</p>'}
-          ` : '<div class="notice warn">No requisition is linked. A requisition is required and becomes Annexure A.</div>'}
+            </tr>`).join('')}</tbody></table>` : '<p class="muted m-0">No lines on the requisition.</p>'}
+          ` : '<div class="notice warn m-0">No requisition is linked. A requisition is required and becomes Annexure A.</div>'}
         </div>
       </div>
     </div>
@@ -1193,19 +1489,20 @@ function detailsTab(note) {
           ${note.selected_quotation ? `
             <b>${esc(note.selected_quotation.vendor_name)}</b><br>
             <span class="mono muted">${esc(note.selected_quotation.vendor_gstin || 'No GSTIN on record')}</span>
-            <p class="mt-2">${esc(note.selection_reason || '')}</p>
+            ${note.selection_reason ? `<p class="mt-2">${esc(note.selection_reason)}</p>` : ''}
             ${note.comparison_summary?.selectedPriceComparable
               ? (note.comparison_summary.selectedIsLowest
                 ? '<span class="badge good">Lowest offer</span>'
                 : `<div class="m-0 notice amber">Not the lowest offer — ₹${money(note.comparison_summary.premium)} above ${esc(note.comparison_summary.lowestName)}.</div>`)
               : '<div class="m-0 notice amber">Price comparison is incomplete; the selected offer has no comparable quoted total.</div>'}
-          ` : '<p class="muted">No vendor selected yet. Choose one on the Comparison tab.</p>'}
+          ` : `<p class="muted m-0">No vendor selected yet. <a class="link-btn" href="#notes/${note.id}/compare">Choose one on the Comparison tab →</a></p>`}
         </div>
       </div>
 
       ${annexureCard(note)}
     </div>
-  </div>`;
+  </div>
+  ${locked ? '' : editBar('<button class="btn primary" type="submit" form="details-form">Save details</button>')}`;
 }
 
 function annexureCard(note) {
@@ -1220,13 +1517,12 @@ function annexureCard(note) {
   for (const q of sorted) plan.push(`Quotation — ${q.vendor_name}`);
 
   return `<div class="card">
-    <header><h3>Annexures</h3></header>
+    <header><h3>Annexures</h3><span class="spacer"></span>${info('The approval note is downloaded as a PDF. Original quotations and other attachments are included in the ZIP package.')}</header>
     <div class="card-body">
       <ol class="plain-list">
         ${plan.map((title, index) => `<li class="py-1">
           <b>${letters[index]}</b> &nbsp;${esc(title)}</li>`).join('')}
       </ol>
-      <p class="mt-2 muted">The approval note is downloaded as a PDF. Original quotations and other attachments are included in the ZIP package.</p>
     </div>
   </div>`;
 }
@@ -1258,78 +1554,91 @@ function quotationsTab(note) {
   <div class="card">
     <header><h2>Add a quotation</h2></header>
     <div class="card-body">
-      <div class="dropzone" id="dropzone">
+      <div class="dropzone" id="dropzone" role="button" tabindex="0">
+        <span class="dropzone-icon">${icon('upload')}</span>
         <b>Drop the quotation here, or click to choose files</b>
-        PDF, photograph or scan. Several pages of the same quotation can go together.
+        <span>PDF, photograph or scan. Several pages of the same quotation can go together.</span>
         <input type="file" id="file-input" multiple hidden
                accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff,.doc,.docx,.xls,.xlsx">
       </div>
       <div id="pending-files"></div>
       <div class="mt-3 field-row">
-        <div class="field"><span>Vendor name (optional — leave blank to read it from the PDF)</span>
+        <div class="field"><span>Vendor name <span class="muted">(optional)</span> ${info('Choose a SiteERP suggestion or type any vendor name. Leave blank to use the name read from the quotation. SiteERP is only updated if you later select this vendor and the quotation includes a GSTIN or PAN.', { side: 'start' })}</span>
           <input id="up-vendor" list="vendor-list" placeholder="M/s …">
           <datalist id="vendor-list">
             ${state.vendors.map((v) => `<option value="${esc(v.name)}">`).join('')}
           </datalist></div>
-        <div class="field"><span>GSTIN (optional)</span><input id="up-gstin" placeholder="27ABCDE1234F1Z5"></div>
+        <div class="field"><span>GSTIN <span class="muted">(optional)</span></span><input id="up-gstin" placeholder="27ABCDE1234F1Z5"></div>
       </div>
       <button class="btn primary" id="upload-btn">Upload and read</button>
       <span class="ml-2 muted" id="upload-status"></span>
-      <p class="muted">Choose a SiteERP suggestion or type any vendor name. Leave blank to use the name read from the quotation. SiteERP is only updated if you later select this vendor and the quotation includes a GSTIN or PAN.</p>
     </div>
   </div>`}
 
   <div class="card">
     <header><h2>Quotations on this note</h2>
       <span class="spacer"></span>
-      <span class="muted">Every one of these becomes an annexure</span>
+      <span class="muted text-sm">Each one becomes an annexure</span>
     </header>
-    <div class="card-body tight">
-      ${note.quotations.length ? `<table class="data">
-        <thead><tr>
-          <th>Vendor</th><th>Ref / date</th><th class="right">Basic</th><th class="right">Landed</th>
-          <th>Delivery</th><th>Payment</th><th>Read by</th><th>Confirmed</th><th></th>
-        </tr></thead>
-        <tbody>${note.quotations.map((q) => {
-          const comparisonRow = note.comparison.rows.find((r) => r.quotation_id === q.id);
-          const confirmed = q.extraction_status === 'reviewed' || q.source === 'manual';
-          return `<tr class="${q.extraction_status === 'extracted' ? 'needs-review' : ''}">
-            <td><b>${esc(q.vendor_name)}</b>
-              ${q.vendor_source_active === false ? ' <span class="badge hold">SiteERP vendor inactive</span>' : ''}
-              ${(q.version_count || 1) > 1 ? ` <span class="badge hold" title="Revised ${q.version_count - 1} time(s)">v${q.version_no}</span>` : ''}
-              ${q.id === note.selected_quotation_id ? ' <span class="badge good">Selected</span>' : ''}
-              ${q.is_excluded ? ' <span class="badge bad">Excluded</span>' : ''}
-              <br><span class="mono muted">${esc(q.vendor_gstin || '—')}</span>
-              ${(q.history || []).length ? `<br><button class="xs btn small ghost" data-history="${q.id}">${q.history.length} earlier version(s)</button>` : ''}</td>
-            <td>${esc(q.quotation_ref || '—')}<br><span class="muted">${fmtDate(q.quotation_date)}</span></td>
-            <td class="num">${comparisonRow ? (comparisonRow.cost.basic !== null ? money(comparisonRow.cost.basic) : '—') : (q.quoted_basic !== null ? money(q.quoted_basic) : '—')}</td>
-            <td class="num"><b>${comparisonRow ? (comparisonRow.cost.hasComparableValue ? money(comparisonRow.cost.landed) : '—') : '—'}</b>
-              ${comparisonRow?.negotiated > 0 ? `<br><span class="badge good" title="Reduced from the first offer">−${money(comparisonRow.negotiated, 0)}</span>` : ''}
-              ${comparisonRow?.price_rank ? `<br><span class="badge ${comparisonRow.price_rank === 1 ? 'l1' : 'draft'}">L${comparisonRow.price_rank}</span>` : ''}</td>
-            <td>${q.delivery_days !== null ? `${q.delivery_days} days` : esc(truncate(q.delivery_text, 22) || '—')}</td>
-            <td>${esc(truncate(q.payment_terms_text, 26) || '—')}</td>
-            <td><span class="muted">${esc(SOURCE_LABEL[q.source] || q.source)}</span>
-              ${q.extraction_confidence !== null ? `<br>${confidenceBar(q.extraction_confidence)}` : ''}</td>
-            <td>${confirmed
-              ? '<span class="badge approved">Yes</span>'
-              : '<span class="badge bad">Not yet</span>'}</td>
-            <td class="shrink">
-              <button class="btn small" data-review="${q.id}">${confirmed ? 'Edit' : 'Review'}</button>
-              ${locked ? '' : `<button class="btn small" data-revise="${q.id}" title="The vendor has sent a revised offer">Revise</button>`}
-              ${locked ? '' : `<button class="btn small danger" data-delete-quote="${q.id}">✕</button>`}
-            </td>
-          </tr>`;
-        }).join('')}</tbody></table>`
-      : '<div class="empty"><h3>No quotations yet</h3><p>Upload the first one above.</p></div>'}
-    </div>
-  </div>`;
+    ${note.quotations.length ? `<div class="quote-list">${note.quotations.map((q) => quoteCard(note, q, locked)).join('')}</div>`
+      : `<div class="card-body">${emptyState('No quotations yet', locked ? 'None has been added to this note.' : 'Add the first one above.', '', 'doc')}</div>`}
+  </div>
+  ${editing(note) ? editBar() : ''}`;
 }
 
+/** One vendor's offer: who, the figures that matter, how it was captured. */
+function quoteCard(note, q, locked) {
+  const row = note.comparison.rows.find((r) => r.quotation_id === q.id);
+  const confirmed = q.extraction_status === 'reviewed' || q.source === 'manual';
+  const basic = row ? row.cost.basic : q.quoted_basic;
+  const landed = row?.cost.hasComparableValue ? row.cost.landed : null;
+  const selected = q.id === note.selected_quotation_id;
+  return `<article class="quote ${selected ? 'selected' : ''} ${confirmed ? '' : 'unconfirmed'}">
+    <div class="quote-head">
+      <div class="quote-who">
+        <h3>${esc(q.vendor_name)}</h3>
+        <div class="quote-tags">
+          ${selected ? '<span class="badge good">Selected</span>' : ''}
+          ${row?.price_rank ? `<span class="badge ${row.price_rank === 1 ? 'l1' : 'draft'}" title="Price position">L${row.price_rank}</span>` : ''}
+          ${(q.version_count || 1) > 1 ? `<span class="badge hold" title="Revised ${q.version_count - 1} time(s)">v${q.version_no}</span>` : ''}
+          ${q.vendor_source_active === false ? '<span class="badge hold">SiteERP vendor inactive</span>' : ''}
+          ${q.is_excluded ? '<span class="badge bad">Excluded</span>' : ''}
+          <span class="mono muted text-xs">${esc(q.vendor_gstin || 'No GSTIN')}</span>
+        </div>
+      </div>
+      <div class="quote-actions">
+        <button class="btn small ${confirmed ? '' : 'primary'}" data-review="${q.id}">${confirmed ? (locked ? 'View' : 'Edit') : 'Review'}</button>
+        ${locked ? '' : `<button class="btn small" data-revise="${q.id}" title="The vendor has sent a revised offer">Revise</button>
+          <button class="btn small ghost icon-btn" data-delete-quote="${q.id}" aria-label="Remove this quotation" title="Remove">${icon('close')}</button>`}
+      </div>
+    </div>
+    <dl class="quote-facts">
+      ${readField('Landed cost', landed !== null ? `<b>₹${money(landed)}</b>${row?.negotiated > 0 ? ` <span class="badge good" title="Reduced from the first offer">−${money(row.negotiated, 0)}</span>` : ''}` : '—', { html: true })}
+      ${readField('Basic', basic !== null && basic !== undefined ? `₹${money(basic)}` : '—')}
+      ${readField('Delivery', q.delivery_days !== null ? `${q.delivery_days} days` : truncate(q.delivery_text, 60) || '—')}
+      ${readField('Payment', truncate(q.payment_terms_text, 60) || '—')}
+      ${readField('Reference', [q.quotation_ref, q.quotation_date ? fmtDate(q.quotation_date) : ''].filter(Boolean).join(' · ') || '—')}
+    </dl>
+    <div class="quote-foot">
+      <span class="muted">${esc(SOURCE_LABEL[q.source] || q.source)}</span>
+      ${q.extraction_confidence !== null ? confidenceBar(q.extraction_confidence) : ''}
+      <span class="spacer"></span>
+      ${(q.history || []).length ? `<button class="link-btn" data-history="${q.id}">${q.history.length} earlier version${q.history.length === 1 ? '' : 's'}</button>` : ''}
+      ${confirmed ? `<span class="quote-check good">${icon('check')}Checked by a person</span>`
+        : '<span class="quote-check bad">Figures not confirmed yet</span>'}
+    </div>
+  </article>`;
+}
+
+/** How sure the reading was, as a labelled meter. */
 function confidenceBar(confidence) {
   const level = confidence >= 75 ? 'high' : confidence >= 50 ? 'mid' : 'low';
-  return `<div class="confidence-bar" title="Extraction confidence ${confidence}%">
-    <i class="${level}" style="width:${Math.max(4, confidence)}%"></i></div>
-    <span class="text-xs muted">${confidence}%</span>`;
+  const word = { high: 'High', mid: 'Medium', low: 'Low' }[level];
+  return `<span class="meter" title="How sure the automatic reading was">
+    <span class="meter-label">Reading confidence</span>
+    <span class="confidence-bar" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${confidence}" aria-label="Reading confidence">
+      <i class="${level}" style="width:${Math.max(4, confidence)}%"></i></span>
+    <span class="meter-value ${level}">${word} · ${confidence}%</span></span>`;
 }
 
 /**
@@ -1539,6 +1848,7 @@ WIRE.quotations = (note) => {
 
   if (dropzone) {
     dropzone.addEventListener('click', () => input.click());
+    dropzone.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
     dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('over'); });
     dropzone.addEventListener('dragleave', () => dropzone.classList.remove('over'));
     dropzone.addEventListener('drop', (e) => {
@@ -1889,11 +2199,11 @@ function compareTab(note) {
   const locked = !editing(note);
 
   if (!rows.length) {
-    return '<div class="empty"><h3>Nothing to compare yet</h3><p>Add quotations first.</p></div>';
+    return emptyState('Nothing to compare yet', 'Add quotations first.', '', 'doc');
   }
 
   const cols = rows.map((r) => `<th class="${r.is_selected ? 'selected-col' : ''}">
-    ${esc(r.vendor_name)}${r.is_selected ? '<br><span class="badge good">Selected</span>' : ''}</th>`).join('');
+    <span class="compare-vendor">${esc(r.vendor_name)}</span>${r.is_selected ? '<span class="badge good">Selected</span>' : ''}</th>`).join('');
 
   const line = (label, valueOf, options = {}) => `<tr>
     <th class="rowlabel">${esc(label)}</th>
@@ -1909,10 +2219,10 @@ function compareTab(note) {
   <div class="card">
     <header><h2>Comparison</h2>
       <span class="spacer"></span>
-      <span class="muted">Price ${note.comparison.weights.price}% · delivery ${note.comparison.weights.delivery}% · payment ${note.comparison.weights.payment}% · criteria ${note.comparison.weights.technical}%</span>
+      <span class="muted text-sm">Weights: price ${note.comparison.weights.price}% · delivery ${note.comparison.weights.delivery}% · payment ${note.comparison.weights.payment}% · criteria ${note.comparison.weights.technical}%</span>
+      ${info('Scores use relative 0–10 scales; higher is better. Missing information scores 0 on an applicable axis. Criteria use the same total weight for every offer; once anyone scores a criterion, a blank score counts as 0. If nobody scores any criteria, that axis is omitted. Other axes with no data for any offer are also omitted and the remaining weights are scaled proportionally. Vendors with mandatory failures are not ranked.', { label: 'How the scores work' })}
     </header>
-    <div class="card-body compare-wrap">
-      <p class="muted">Scores use relative 0–10 scales; higher is better. Missing information scores 0 on an applicable axis. Criteria use the same total weight for every offer; once anyone scores a criterion, a blank score counts as 0. If nobody scores any criteria, that axis is omitted. Other axes with no data for any offer are also omitted and the remaining weights are scaled proportionally. Vendors with mandatory failures are not ranked.</p>
+    <div class="compare-wrap">
       <table class="compare">
         <thead><tr><th>Particulars</th>${cols}</tr></thead>
         <tbody>
@@ -1998,17 +2308,16 @@ function compareTab(note) {
     </div>
   </div>
 
-  ${note.comparison.flags.length ? `<div class="notice ${note.comparison.flags.some((f) => f.level === 'blocking') ? 'warn' : 'amber'}">
-    <strong>Points for the reviewer</strong>
-    <ul>${note.comparison.flags.map((f) => `<li>${esc(f.message)}</li>`).join('')}</ul></div>` : ''}
+  ${tabChecksNote(note, 'compare')}
 
   <div class="card">
     <header><h3>Assessment criteria</h3>
       <span class="spacer"></span>
-      <span class="muted">Enter a 0–10 score for each offer; criterion weights combine the scores. Categories are labels only.</span>
+      ${info('Enter a 0–10 score for each offer; criterion weights combine the scores. Categories are labels only.')}
       ${locked ? '' : '<button class="btn small" id="add-criterion">Add a criterion</button>'}
     </header>
-    <div class="card-body tight">
+    ${locked && !note.criteria.length ? '<div class="card-body"><p class="muted m-0">No criteria were set for this note, so offers are compared on price, delivery and payment only.</p></div>' : `
+    <div class="card-body tight table-scroll">
       <table class="data">
         <thead><tr>
           <th>Criterion</th><th>Category</th><th>Required</th><th class="shrink">Weight</th><th class="shrink">Must</th>
@@ -2019,9 +2328,9 @@ function compareTab(note) {
           ${note.criteria.map((criterion, index) => criterionRow(criterion, index, rows, locked)).join('')}
         </tbody>
       </table>
-    </div>
-    ${locked ? '' : '<div class="border-top card-body"><button class="btn primary" id="save-criteria">Save criteria and scores</button></div>'}
-  </div>`;
+    </div>`}
+  </div>
+  ${locked ? '' : editBar('<button class="btn primary" id="save-criteria">Save criteria and scores</button>')}`;
 }
 
 function criterionRow(criterion, index, rows, locked) {
@@ -2151,7 +2460,7 @@ function itemsTab(note) {
     <header><h2>Priced schedule</h2>
       <span class="spacer"></span>
       ${locked ? '' : `
-        ${note.selected_quotation ? `<button class="btn small" id="copy-from-quote">Copy the lines from ${esc(truncate(note.selected_quotation.vendor_name, 24))}</button>` : ''}
+        ${note.selected_quotation ? `<button class="btn small" id="copy-from-quote">Copy lines from ${esc(truncate(note.selected_quotation.vendor_name, 24))}</button>` : ''}
         <button class="btn small" id="add-item">Add a line</button>`}
     </header>
     <div class="card-body tight">
@@ -2165,20 +2474,19 @@ function itemsTab(note) {
         <tbody id="items-body">
           ${note.items.map((item, index) => itemRow(item, index, locked)).join('')}
         </tbody>
-        <tfoot>
-          <tr><td colspan="6" class="right">Basic</td><td class="num">${money(t.basic)}</td><td colspan="4"></td></tr>
-          ${t.breakdown.map((g) => `<tr><td colspan="6" class="right">
-            ${g.interState ? `IGST @ ${g.rate}%` : `CGST+SGST @ ${g.rate}%`}</td>
-            <td class="num">${money(g.total)}</td><td colspan="4"></td></tr>`).join('')}
-          ${t.rounding ? `<tr><td colspan="6" class="right">Round off</td>
-            <td class="num">${t.rounding > 0 ? '+' : '−'}${money(Math.abs(t.rounding))}</td><td colspan="4"></td></tr>` : ''}
-          <tr><td colspan="6" class="right">Grand total</td>
-            <td class="num">${money(t.grandTotal, 0)}</td><td colspan="4"></td></tr>
-        </tfoot>
       </table>
     </div>
-    ${locked ? '' : '<div class="border-top card-body"><button class="btn primary" id="save-items">Save the schedule</button></div>'}
+    <div class="totals-block">
+      <dl class="totals">
+        <div><dt>Basic</dt><dd>${money(t.basic)}</dd></div>
+        ${t.breakdown.map((g) => `<div><dt>${g.interState ? `IGST @ ${g.rate}%` : `CGST + SGST @ ${g.rate}%`}</dt><dd>${money(g.total)}</dd></div>`).join('')}
+        ${t.rounding ? `<div><dt>Round off</dt><dd>${t.rounding > 0 ? '+' : '−'}${money(Math.abs(t.rounding))}</dd></div>` : ''}
+        <div class="grand"><dt>Grand total</dt><dd>₹${money(t.grandTotal, 0)}</dd></div>
+      </dl>
+      ${locked ? '' : '<p class="muted text-xs m-0">Totals update when the schedule is saved.</p>'}
+    </div>
   </div>
+  ${locked ? '' : editBar('<button class="btn primary" id="save-items">Save the schedule</button>')}
 
   ${t.mixedRates ? '<div class="notice info">This note carries more than one GST rate. Accounts will confirm the rate on each line.</div>' : ''}`;
 }
@@ -2203,8 +2511,8 @@ function itemRow(item, index, locked) {
     <td class="shrink"><input name="gst_rate" type="number" step="0.01" class="w-72" value="${item.gst_rate ?? 18}" ${attrs}>
       ${corrected ? `<div class="flag">accounts: ${item.verified_gst_rate}%</div>` : ''}</td>
     <td class="shrink center">${item.tax_verified
-      ? '<span class="badge approved">Yes</span>'
-      : '<span class="badge draft">No</span>'}</td>
+      ? '<span class="badge approved">Checked</span>'
+      : '<span class="badge draft">Not yet</span>'}</td>
     <td class="shrink">${locked ? '' : '<button class="btn small ghost" data-remove-item>✕</button>'}</td>
   </tr>`;
 }
@@ -2285,13 +2593,13 @@ function accountsTab(note) {
   const unverified = note.items.filter((i) => !i.tax_verified).length;
 
   if (!note.items.length) {
-    return '<div class="empty"><h3>Nothing to check yet</h3><p>The priced schedule is empty.</p></div>';
+    return emptyState('Nothing to check yet', 'The priced schedule is empty.', '', 'doc');
   }
 
   return `
-  ${isPreparer ? '<div class="notice info">Prepare the GST, TDS/TCS, vendor-check and tax-rate details here. Accounts will cross-check them and can correct anything before approving.</div>' : ''}
-  ${!canEdit ? '<div class="notice info">This tab is read-only for your role.</div>' : ''}
-  ${isAccounts && !accountsVerified ? `<div class="notice warn">Save the Accounts checks, then click “Accounts verified”.${signsAsSelf() ? '' : ' You will be asked for the name to show on the Accounts signature.'}</div>` : ''}
+  ${accountsProgress(note, accountsVerified, unverified)}
+  ${isPreparer ? '<div class="notice info">Prepare the tax details here. Accounts cross-checks them and can correct anything before approving.</div>' : ''}
+  ${isAccounts && canEdit && !accountsVerified ? `<div class="notice warn">Save the Accounts checks, then choose “Accounts verified”.${signsAsSelf() ? '' : ' You will be asked for the name to show on the Accounts signature.'}</div>` : ''}
 
   <div class="card">
     <header><h2>Item-wise tax verification</h2>
@@ -2363,6 +2671,7 @@ function accountsTab(note) {
     <div class="card">
       <header><h3>TDS and TCS</h3>
         <span class="spacer"></span>
+        ${catalogue?.disclaimer ? info(catalogue.disclaimer, { label: 'About these rates' }) : ''}
         ${canEdit ? '<button class="btn small" id="suggest-tds">Suggest</button>' : ''}
       </header>
       <div class="card-body">
@@ -2393,10 +2702,10 @@ function accountsTab(note) {
           </div>
           <div class="field"><span>Remark</span><input name="tcs_remark" value="${esc(accounts.tcs_remark || '')}"></div>
           <label class="d-block mt-3 mb-2">
-            <input type="checkbox" name="gst_hold" ${accounts.gst_hold ? 'checked' : ''}> Hold GST (₹${money(note.totals.gstTotal)}) until it is released</label>
+            <input type="checkbox" name="gst_hold" ${accounts.gst_hold ? 'checked' : ''}> Hold GST (₹${money(note.totals.gstTotal)}) until it is released
+            ${info('Pay Notes for this note start with GST held on every invoice line; the preparer or Accounts can change it line by line there.', { side: 'start' })}</label>
           <div class="field"><span>Why GST is held / when it is released</span>
             <input name="gst_hold_remark" value="${esc(accounts.gst_hold_remark || '')}" placeholder="For example: released once the invoice reflects in GSTR-2B"></div>
-          <p class="pull-up muted">Pay Notes for this note start with GST held on every invoice line; the preparer or Accounts can change it line by line there.</p>
           <div class="field"><span>Accounts remarks (printed on the note)</span>
             <textarea name="remarks">${esc(accounts.remarks || '')}</textarea></div>
           ${canEdit ? `<button class="btn primary" type="submit">${isPreparer ? 'Save prepared Accounts details' : 'Save'}</button>` : ''}
@@ -2417,11 +2726,28 @@ function accountsTab(note) {
     <span class="muted">${accountsVerified ? `Confirmed by ${esc(accounts.workflow_reviewer_name)}. Any saved Accounts change clears this confirmation.` : 'This confirms the Accounts review and supplies the signer name.'}</span>
   </div></div>` : ''}
 
-  ${deductions.warnings.length ? `<div class="notice amber">
-    <strong>Worth checking</strong>
-    <ul>${deductions.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
+  ${tabChecksNote(note, 'accounts')}`;
+}
 
-  <p class="muted">${esc(catalogue?.disclaimer || '')}</p>`;
+const VENDOR_CHECKS = ['gst_number_checked', 'pan_number_checked', 'bank_details_checked', 'msme_checked', 'duplicate_checked', 'budget_checked'];
+
+/** Where the Accounts review stands, as four steps across the top of the tab. */
+function accountsProgress(note, verified, unverified) {
+  const accounts = note.accounts || {};
+  const ticked = VENDOR_CHECKS.filter((key) => accounts[key]).length;
+  const applied = [accounts.tds_applicable && `TDS ${accounts.tds_section || ''}`.trim(), accounts.tcs_applicable && `TCS ${accounts.tcs_section || ''}`.trim()].filter(Boolean);
+  const items = [
+    { label: 'Tax rates', done: !unverified, word: unverified ? `${unverified} of ${note.items.length} to confirm` : 'All lines confirmed' },
+    { label: 'Vendor checks', done: ticked === VENDOR_CHECKS.length, word: `${ticked} of ${VENDOR_CHECKS.length} ticked` },
+    { label: 'TDS and TCS', done: applied.length > 0 || verified, word: applied.length ? applied.join(' · ') : 'None applied' },
+    { label: 'Accounts verified', done: verified, word: verified ? 'Verified' : 'Not yet', who: verified ? esc(accounts.workflow_reviewer_name) : '' },
+  ];
+  let currentSet = false;
+  return `<div class="card"><div class="card-body">${stepper(items.map((item) => {
+    const state = item.done ? 'done' : currentSet ? 'todo' : 'current';
+    if (!item.done) currentSet = true;
+    return { ...item, state };
+  })).replace('class="stepper"', 'class="stepper horizontal"')}</div></div>`;
 }
 
 WIRE.accounts = (note) => {
@@ -2559,7 +2885,7 @@ function scheduleTab(note) {
   <div class="card">
     <header><h2>Payment schedule — Annexure C</h2>
       <span class="spacer"></span>
-      ${locked ? '' : `<button class="btn small" id="preset-5050">50 / 50 preset</button>
+      ${locked ? '' : `<button class="btn small ghost" id="preset-5050">50 / 50 preset</button>
       <button class="btn small" id="add-milestone">Add a milestone</button>`}
     </header>
     <div class="card-body tight">
@@ -2574,22 +2900,20 @@ function scheduleTab(note) {
           ${schedule.rows.map((m, index) => milestoneRow(m, index, locked,
             note.deductions.tds.applicable || note.deductions.tcs.applicable)).join('')}
         </tbody>
-        <tfoot>
-          <tr><td colspan="8" class="right">Gross scheduled</td>
-            <td class="num" id="schedule-gross">${money(schedule.grossScheduled ?? schedule.scheduled)}</td><td></td></tr>
-          <tr><td colspan="8" class="right">Less TDS</td>
-            <td class="num" id="schedule-tds">${money(note.deductions.tds.amount)}</td><td></td></tr>
-          <tr><td colspan="8" class="right">Add TCS</td>
-            <td class="num" id="schedule-tcs">${money(note.deductions.tcs.amount)}</td><td></td></tr>
-          <tr><td colspan="8" class="right">Net scheduled</td>
-            <td class="num" id="schedule-scheduled">${money(schedule.scheduled)}</td><td></td></tr>
-          <tr><td colspan="8" class="right">Net payable</td>
-            <td class="num">${money(schedule.target)}</td><td></td></tr>
-        </tfoot>
       </table>
     </div>
-    ${locked ? '' : '<div class="border-top card-body"><button class="btn primary" id="save-milestones">Save the schedule</button></div>'}
+    ${schedule.rows.length || !locked ? '' : `<div class="card-body">${emptyState('No payment schedule yet', 'It forms Annexure C once entered.', '', 'doc')}</div>`}
+    <div class="totals-block">
+      <dl class="totals">
+        <div><dt>Gross scheduled</dt><dd id="schedule-gross">${money(schedule.grossScheduled ?? schedule.scheduled)}</dd></div>
+        <div><dt>Less TDS</dt><dd id="schedule-tds">${money(note.deductions.tds.amount)}</dd></div>
+        <div><dt>Add TCS</dt><dd id="schedule-tcs">${money(note.deductions.tcs.amount)}</dd></div>
+        <div class="sub"><dt>Net scheduled</dt><dd id="schedule-scheduled">${money(schedule.scheduled)}</dd></div>
+        <div class="grand"><dt>Net payable</dt><dd>₹${money(schedule.target)}</dd></div>
+      </dl>
+    </div>
   </div>
+  ${locked ? '' : editBar('<button class="btn primary" id="save-milestones">Save the schedule</button>')}
 
   <div id="schedule-warning">${!schedule.reconciles && schedule.rows.length ? `<div class="notice amber">
     <strong>The schedule does not add up to the payable value</strong>
@@ -3227,6 +3551,7 @@ const payNotes = mountPayNotes({
   api, esc, money, fmtDate, fmtDateTime, go, state, view, el, loading, toast, showError,
   openModal, closeModal, downloadFile, STAGE_LABEL, STAGE_ROLE, signsAsSelf, debounce, truncate,
   refreshInboxCount, pdfViewer, mountPdfViewer, decisionPanel, decisionBar, wireDecision, stepper, stepState, daysSince, confirmDialog, statusChip, emptyState, pageHeader, readField, humanize,
+  info, icon, dropZone, wireDropZone, plainReadOnly,
 });
 
 const dashboard = mountDashboard({ api, esc, money, go, state, view, loading, showError, statusChip, emptyState, pageHeader, setInboxCount });
