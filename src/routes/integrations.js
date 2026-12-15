@@ -39,9 +39,15 @@ router.get('/reqflow/projects', wrap(async (req, res) => {
   res.json({ projects });
 }));
 
+// A new approval note may only be raised against a requisition that Reqflow
+// has approved and the Purchase Head has assigned: status in_progress.
+export const NOTE_READY_STATUS = 'in_progress';
+
 router.get('/reqflow/requisitions', wrap(async (req, res) => {
   const q = String(req.query.q || '').trim().slice(0, 120);
-  const status = String(req.query.status || '').trim().slice(0, 40);
+  // for_note=1: the list for a new approval note, ready requisitions only.
+  const forNote = ['1', 'true'].includes(String(req.query.for_note || ''));
+  const status = forNote ? NOTE_READY_STATUS : String(req.query.status || '').trim().slice(0, 40);
   const projectId = req.query.project_id ? Number.parseInt(req.query.project_id, 10) : null;
   if (projectId !== null && (!Number.isSafeInteger(projectId) || projectId < 1)) {
     throw httpError(400, 'Choose a valid Reqflow project filter.');

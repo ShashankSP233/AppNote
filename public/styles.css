@@ -998,7 +998,7 @@ table.compare td input, table.compare td select { padding: 3px 5px; font-size: 1
 .req-search-field input { min-height: 40px; }
 .req-filters {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
   margin-bottom: 12px;
 }

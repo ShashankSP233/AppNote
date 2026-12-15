@@ -8,6 +8,7 @@ import { CRITERION_CATEGORIES } from '../comparison.js';
 import { assertNoteEditable, activeWorkflowStages, userHasOpenWorkflowStep, stepOpenTo } from '../workflow-permissions.js';
 import { auditChange, auditListChange } from '../audit-changes.js';
 import { listPaymentNotes } from '../paynotes-repo.js';
+import { NOTE_READY_STATUS } from './integrations.js';
 import {
   queueNoteLinked, queueNoteUnlinked, queueStageApproved, queueSetback, queueCompleted, kickReqflow,
 } from '../integrations/reqflow-writeback.js';
@@ -196,6 +197,9 @@ router.post('/', wrap(async (req, res) => {
        LEFT JOIN fdw_reqflow.sites s ON s.id=r.site_id
       WHERE r.id::text=$1`, [requisitionSourceId]);
   if (!sourceRequisition) throw httpError(400, 'That Reqflow requisition is no longer available. Refresh the list and choose it again.');
+  if (sourceRequisition.status !== NOTE_READY_STATUS) {
+    throw httpError(400, `Requisition ${sourceRequisition.ref_number} is ${String(sourceRequisition.status || 'not ready').replaceAll('_', ' ')} in Reqflow. An approval note can only be made once the requisition is approved and assigned to Purchase (In Progress).`);
+  }
   const sourceItems = await many(
     `SELECT id::text AS source_item_id, sort_order, item_name, reference_no, quantity, unit,
             expected_cost, expected_cost_is_unit, description, remark, asset_id, asset_name

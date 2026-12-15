@@ -922,14 +922,12 @@ async function newNoteDialog() {
           <input id="req-search" type="search" placeholder="Number, item, purpose or site…" autocomplete="off">
         </div>
         <div class="req-filters">
-          <div class="field"><label for="req-status">Status</label><select id="req-status"><option value="" selected>All statuses</option></select></div>
           <div class="field"><label for="req-project">Project</label><select id="req-project"><option value="">All projects</option>
           ${state.reqflowProjects.map((p) => `<option value="${esc(p.source_id)}">${esc(p.name)}</option>`).join('')}
         </select></div>
           <div class="field"><label for="req-sort">Sort by</label><select id="req-sort">
           <option value="updated">Recently updated</option><option value="date">Requisition date</option>
           <option value="reference">Requisition number</option><option value="project">Project</option>
-          <option value="status">Status</option>
         </select></div>
           <div class="field"><label for="req-direction">Order</label><select id="req-direction">
           <option value="desc">Descending</option><option value="asc">Ascending</option>
@@ -947,7 +945,7 @@ async function newNoteDialog() {
           </div>
         </div>
         <div id="req-selected-project" class="req-selected-card" hidden></div>
-        <p class="req-help">New Reqflow requisitions appear when you refresh. Check the status before choosing; approval notes should normally use an approved requisition.</p>
+        <p class="req-help">Only requisitions that are approved and assigned to Purchase (In Progress in Reqflow) are listed. New ones appear when you refresh.</p>
       </section>
       <div class="field"><span>Item description (printed on the front page)</span>
         <textarea name="item_description" placeholder="We need … We have received quotes from … The detail is as under."></textarea>
@@ -962,13 +960,12 @@ async function newNoteDialog() {
   let offset = 0;
   let total = 0;
   let latestRequest = 0;
-  const statusSelect = el('req-status');
   const results = el('req-results');
   const search = el('req-search');
   const queryRows = async () => {
     const requestNumber = ++latestRequest;
     const params = new URLSearchParams({
-      q: search.value.trim(), status: statusSelect.value,
+      q: search.value.trim(), for_note: '1',
       project_id: el('req-project').value, sort: el('req-sort').value,
       direction: el('req-direction').value, limit: String(pageSize), offset: String(offset),
     });
@@ -978,20 +975,13 @@ async function newNoteDialog() {
       const data = await api.get(`/integrations/reqflow/requisitions?${params}`);
       if (requestNumber !== latestRequest) return;
       total = data.total;
-      const currentStatus = statusSelect.value;
-      statusSelect.innerHTML = `<option value="">All statuses</option>${data.statuses.map((s) => `<option value="${esc(s)}">${esc(s.replaceAll('_', ' '))}</option>`).join('')}`;
-      if ([...statusSelect.options].some((o) => o.value === currentStatus)) statusSelect.value = currentStatus;
-      else {
-        statusSelect.value = '';
-        if (currentStatus) { offset = 0; return queryRows(); }
-      }
       if (offset >= total && offset > 0) { offset = Math.max(0, Math.floor((total - 1) / pageSize) * pageSize); return queryRows(); }
       results.innerHTML = data.requisitions.length
         ? `<option value="">Choose a requisition…</option>${data.requisitions.map((r) => {
           const requisitionStatus = String(r.source_status || 'unknown');
           return `<option value="${esc(r.source_id)}" data-project="${esc(r.project_name || r.site_name || 'No project')}" data-reference="${esc(r.ref_number)}" data-status="${esc(requisitionStatus)}" data-items="${r.item_count}" data-description="${esc(r.purpose || r.notes || '')}">${esc(r.ref_number)} · ${esc(r.project_name || r.site_name || 'No project')} · ${esc(requisitionStatus.replaceAll('_', ' '))} · ${fmtDate(r.requisition_date)} · ${r.item_count} item(s)</option>`;
         }).join('')}`
-        : '<option value="">No requisitions match these filters.</option>';
+        : '<option value="">No approved, assigned requisitions match.</option>';
       el('req-page').textContent = total ? `${offset + 1}–${Math.min(offset + pageSize, total)} of ${total}` : '0 requisitions';
       el('req-prev').disabled = offset === 0;
       el('req-next').disabled = offset + pageSize >= total;
@@ -1012,7 +1002,7 @@ async function newNoteDialog() {
   };
   const debouncedSearch = debounce(() => { offset = 0; queryRows(); }, 300);
   search.addEventListener('input', debouncedSearch);
-  for (const id of ['req-status', 'req-project', 'req-sort', 'req-direction']) {
+  for (const id of ['req-project', 'req-sort', 'req-direction']) {
     el(id).addEventListener('change', () => { offset = 0; queryRows(); });
   }
   results.addEventListener('change', showSelectedProject);
