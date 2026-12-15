@@ -133,7 +133,13 @@ app.get('/vendor/pdfjs/:file', (req, res, next) => {
   if (!PDFJS_FILES.has(req.params.file)) return next();
   res.type('application/javascript');
   res.set('Cache-Control', isProduction ? 'public, max-age=86400' : 'no-cache');
-  return res.sendFile(path.join(PDFJS_BUILD, req.params.file));
+  // The package can sit under a dot folder (pnpm installs into node_modules/.pnpm),
+  // which sendFile otherwise refuses with a 404. Only the two names above get here.
+  return res.sendFile(path.join(PDFJS_BUILD, req.params.file), { dotfiles: 'allow' }, (error) => {
+    if (!error) return;
+    console.error(`[pdfjs] Could not send ${req.params.file} from ${PDFJS_BUILD}: ${error.message}`);
+    if (!res.headersSent) next(error);
+  });
 });
 
 app.use(express.static(path.join(__dirname, '..', 'public'), {
