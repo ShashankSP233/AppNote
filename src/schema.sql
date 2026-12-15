@@ -978,3 +978,25 @@ ALTER TABLE quotation_files DROP CONSTRAINT IF EXISTS quotation_files_kind_check
 ALTER TABLE quotation_files ADD CONSTRAINT quotation_files_kind_check
   CHECK (kind IN ('quotation','requisition','other','invoice','supporting'));
 CREATE INDEX IF NOT EXISTS idx_quot_files_pay_note ON quotation_files(pay_note_id);
+
+-- Updates waiting to go to Reqflow (ALLOW_REQFLOW_EDITS). An approval in
+-- AppNote never waits on Reqflow: the update is queued in the same
+-- transaction and sent afterwards, with retries. No foreign key to the note,
+-- so the "unlink" for a deleted draft still goes out.
+CREATE TABLE IF NOT EXISTS reqflow_outbox (
+  id                    SERIAL PRIMARY KEY,
+  note_id               INTEGER,
+  note_no               TEXT,
+  requisition_source_id TEXT NOT NULL,
+  action                TEXT NOT NULL CHECK (action IN ('link_note','unlink_note','status_update','complete')),
+  payload               JSONB NOT NULL,
+  status                TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','failed')),
+  attempts              INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_error            TEXT,
+  result                JSONB,
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  sent_at               TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_reqflow_outbox_pending ON reqflow_outbox(status, id);

@@ -8,6 +8,10 @@ import { CRITERION_CATEGORIES } from '../comparison.js';
 import { assertNoteEditable, activeWorkflowStages, userHasOpenWorkflowStep, stepOpenTo } from '../workflow-permissions.js';
 import { auditChange, auditListChange } from '../audit-changes.js';
 import { listPaymentNotes } from '../paynotes-repo.js';
+import { NOTE_READY_STATUS } from './integrations.js';
+import {
+  queueNoteLinked, queueNoteUnlinked, queueStageApproved, queueSetback, queueCompleted, kickReqflow,
+} from '../integrations/reqflow-writeback.js';
 
 const router = express.Router();
 
@@ -193,6 +197,9 @@ router.post('/', wrap(async (req, res) => {
        LEFT JOIN fdw_reqflow.sites s ON s.id=r.site_id
       WHERE r.id::text=$1`, [requisitionSourceId]);
   if (!sourceRequisition) throw httpError(400, 'That Reqflow requisition is no longer available. Refresh the list and choose it again.');
+  if (sourceRequisition.status !== NOTE_READY_STATUS) {
+    throw httpError(400, `Requisition ${sourceRequisition.ref_number} is ${String(sourceRequisition.status || 'not ready').replaceAll('_', ' ')} in Reqflow. An approval note can only be made once the requisition is approved and assigned to Purchase (In Progress).`);
+  }
   const sourceItems = await many(
     `SELECT id::text AS source_item_id, sort_order, item_name, reference_no, quantity, unit,
             expected_cost, expected_cost_is_unit, description, remark, asset_id, asset_name
@@ -235,6 +242,8 @@ router.post('/', wrap(async (req, res) => {
           item.quantity, item.unit || 'Nos'],
       );
       await allocateNoteNumber(created.id, created.note_date ? new Date(created.note_date) : new Date(), requestedNoteNo);
+      const numbered = await one('SELECT * FROM approval_notes WHERE id = $1', [created.id]);
+      await queueNoteLinked(numbered, req.user.full_name);
       return created;
     });
   } catch (error) {
@@ -247,6 +256,7 @@ router.post('/', wrap(async (req, res) => {
   }
 
   await audit(req, { noteId: note.id, action: 'note_created', entity: 'note', entityId: note.id });
+  kickReqflow();
   res.status(201).json({ note: await loadNote(note.id) });
 }));
 
@@ -289,8 +299,14 @@ router.patch('/:id', wrap(async (req, res) => {
   if (!fields.length) throw httpError(400, 'There is nothing to change.');
 
   values.push(id);
+  const renumbered = b.note_no !== undefined && normalizeNoteNumber(b.note_no) !== existing.note_no;
   try {
-    await query(`UPDATE approval_notes SET ${fields.join(', ')}, updated_at = now() WHERE id = $${values.length}`, values);
+    await tx(async () => {
+      await query(`UPDATE approval_notes SET ${fields.join(', ')}, updated_at = now() WHERE id = $${values.length}`, values);
+      if (renumbered) {
+        await queueNoteLinked({ ...existing, note_no: normalizeNoteNumber(b.note_no) }, req.user.full_name, existing.note_no);
+      }
+    });
   } catch (error) {
     if (error.code === '23505' && error.constraint === 'approval_notes_note_no_key') {
       throw httpError(409, 'That approval note number is already in use.');
@@ -299,6 +315,7 @@ router.patch('/:id', wrap(async (req, res) => {
   }
 
   await audit(req, { noteId: id, action: 'note_updated', entity: 'note', entityId: id, detail: { changes } });
+  if (renumbered) kickReqflow();
   res.json({ note: await loadNote(id) });
 }));
 
@@ -312,7 +329,11 @@ router.delete('/:id', wrap(async (req, res) => {
     throw httpError(403, 'Only the person who prepared this note can delete it.');
   }
   const storedFiles = (note.files || []).map((file) => file.stored_name).filter(Boolean);
-  await query('DELETE FROM approval_notes WHERE id = $1', [id]);
+  await tx(async () => {
+    await queueNoteUnlinked(note);
+    await query('DELETE FROM approval_notes WHERE id = $1', [id]);
+  });
+  kickReqflow();
   await Promise.all(storedFiles.map(async (storedName) => {
     try { await fs.unlink(storedPath(storedName)); }
     catch (error) {
@@ -678,12 +699,14 @@ router.post('/:id/request-edits', wrap(async (req, res) => {
       `UPDATE approval_notes SET status = 'on_hold', updated_at = now() WHERE id = $1`,
       [id],
     );
+    await queueSetback(note, 'sent_back', stage.type, req.user.full_name, requestText);
   });
 
   await audit(req, {
     noteId: id, action: 'edits_requested', entity: 'note', entityId: id,
     detail: { request_text: requestText },
   });
+  kickReqflow();
   res.json({ note: await loadNote(id) });
 }));
 
@@ -897,11 +920,15 @@ router.post('/:id/decision', wrap(async (req, res) => {
       );
     }
 
+    // Accounts signs in the name the Accounts tab recorded.
+    const signer = activeStage.type === 'accounts' && note.accounts?.workflow_reviewer_name
+      ? note.accounts.workflow_reviewer_name : req.user.full_name;
     if (decision === 'rejected') {
       await query(
         `UPDATE approval_notes SET status = 'rejected', current_stage = NULL, updated_at = now() WHERE id = $1`,
         [id],
       );
+      await queueSetback(note, 'rejected', activeStage.type, signer, comments);
       return;
     }
     if (decision === 'on_hold') {
@@ -909,8 +936,10 @@ router.post('/:id/decision', wrap(async (req, res) => {
         `UPDATE approval_notes SET status = 'on_hold', updated_at = now() WHERE id = $1`,
         [id],
       );
+      await queueSetback(note, 'on_hold', activeStage.type, signer, comments);
       return;
     }
+    await queueStageApproved(note, activeStage.type, signer, comments);
 
     // Approved: move on only when every pending step at this stage is done.
     const stillPending = await one(
@@ -946,6 +975,7 @@ router.post('/:id/decision', wrap(async (req, res) => {
           WHERE id = $1`,
         [id],
       );
+      await queueCompleted(note);
       await query(
         `UPDATE requisitions SET status = 'closed'
           WHERE id = (SELECT requisition_id FROM approval_notes WHERE id = $1)`,
@@ -958,6 +988,7 @@ router.post('/:id/decision', wrap(async (req, res) => {
     noteId: id, action: `decision_${decision}`, entity: 'workflow_step', entityId: mine.id,
     detail: { stage: activeStage.type, comments },
   });
+  kickReqflow();
 
   res.json({ note: await loadNote(id) });
 }));
@@ -1022,7 +1053,12 @@ router.post('/:id/admin-approve-all', wrap(async (req, res) => {
         WHERE id = (SELECT requisition_id FROM approval_notes WHERE id = $1)`,
       [id],
     );
+    for (const type of [...new Set(updated.rows.sort((x, y) => x.id - y.id).map((step) => step.step_type))]) {
+      await queueStageApproved(note, type, req.user.full_name, comment);
+    }
+    await queueCompleted(note);
   });
+  kickReqflow();
 
   await audit(req, {
     noteId: id, action: 'admin_approved_all', entity: 'note', entityId: id,

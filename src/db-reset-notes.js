@@ -46,6 +46,7 @@ const STEPS = [
   ['quotation_items'],
   ['quotations'],
   ['payment_milestones'],
+  ['reqflow_outbox'],
   ['audit_log', 'note_id IS NOT NULL'],
   ['approval_notes'],
 ];
